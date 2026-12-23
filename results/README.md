@@ -17,7 +17,7 @@ Five batches on `main` `9f68cf94d437`, 23 boots, one boot per trial. Docked and 
 | [#7641](https://github.com/aurora-silicon/linux/pull/7641) CPU frequency | `cf7641` | Same | Same. No benefit expected on M2 | [row](https://github.com/aurora-silicon/linux/pull/7641#issuecomment-8000564335) |
 | [#7427](https://github.com/aurora-silicon/linux/pull/7427) CPU frequency | `cf7427` | Same | Same | Not posted: that version had a known bug |
 | [#7392](https://github.com/aurora-silicon/linux/pull/7392) video decoding | `vd7392` | 2.02 interrupts per frame | 1.14 at normal speed, same picture | [row](https://github.com/aurora-silicon/linux/pull/7392#issuecomment-8003954565) |
-| [#7636](https://github.com/aurora-silicon/linux/pull/7636) display messages | `dcmsg2` | 1213 high-priority worker runs in 5 s, one per message | 1215 normal-priority runs. Almost nothing is batched | On the PR |
+| [#7636](https://github.com/aurora-silicon/linux/pull/7636) display messages | `dcmsg2` | 1213 high-priority worker runs in 5 s, one per message | 1215 normal-priority runs. Almost nothing is batched | [row](https://github.com/aurora-silicon/linux/pull/7636#issuecomment-8007991729) |
 
 In #7636's own boot, the trial is marked failed because the check asks for at least 20% fewer runs than messages.
 
