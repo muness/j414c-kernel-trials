@@ -67,6 +67,26 @@ if [[ $1 == --cancel ]]; then
 fi
 
 order=("$@")
+# Something is armed already: say so here, not through a failed marker check after the prompt.
+shopt -s nullglob; pend=("${QUEUE_STATE:-/var/lib}"/j414c-*/pending); shopt -u nullglob
+if [[ -z $print && -z $steps_only && ${#pend[@]} -gt 0 ]]; then
+    waiting=${pend[0]%/pending}; q=$queues/latest
+    # Armed on this boot, by the latest queue, whose first trial is the pending one.
+    if [[ ${#pend[@]} == 1 && -e $q/installed && ! -e $q/cancelled && $(stat -c %Y "$q/installed") -gt $(date -d "$(uptime -s)" +%s) &&
+          $(<"$waiting/queue") == "$(<"$q/id") 1/$(wc -l <"$q/order")" ]]; then
+        if [[ $(tr '\n' ' ' <"$q/order") == "${order[*]} " ]]; then
+            "$factory/plan" || :
+            echo "These trials are already armed, so nothing was changed. Reboot when ready."
+            exit 0
+        fi
+        echo "Another queue is armed and waiting for a reboot: $(tr '\n' ' ' <"$q/order")" >&2
+        echo 'Reboot to run it, or factory/queue --cancel to remove it first. Nothing was changed.' >&2
+    else
+        echo "A trial is still marked as pending: ${waiting##*/j414c-}. Nothing was changed." >&2
+        echo 'If its queue has already stopped, factory/cleanup clears it.' >&2
+    fi
+    exit 1
+fi
 qualified_aura=$(sed -n "s/^AURA_SHA = '\([0-9a-f]\{64\}\)'\$/\1/p" "$factory/common.py")
 [[ $qualified_aura =~ ^[0-9a-f]{64}$ ]] || { echo 'no AURA_SHA pin in factory/common.py' >&2; exit 1; }
 declare -A seen=()
