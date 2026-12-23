@@ -8,7 +8,7 @@
 #     (armed -> ready for the home) and remove every trial of it.
 # factory/queue --cleanup <t1> ...  the same, but first retire every finished installed trial
 #     (factory/cleanup's steps) in the same prompt.
-# factory/queue --print [--cleanup] <t1> ...  print the root script instead of running it.
+# factory/queue --print [--cleanup] <t1> ...  print the root script instead of running it (the plan goes to stderr).
 # factory/queue --steps <t1> ...  (factory/promote) the steps without preamble, after a record line.
 # Never reboots. Run as your user on the home desktop, or on a trial boot whose test is over
 # (stay mode, or stopped): templates/settled.sh says which boots qualify. The running trial's
@@ -128,7 +128,7 @@ for ((i = n - 1; i >= 0; i--)); do
     body+="echo '== $t ($mode $((i + 1))/$n, next $next)'"$'\n'$step
 done
 script=$preamble$body
-[[ -z $print ]] || authorize - "$script"
+if [[ -n $print ]]; then "$factory/plan" "${order[@]}" >&2 || :; authorize - "$script"; fi
 dir=$queues/$(date +%Y%m%d-%H%M%S)-${id:0:8}
 mkdir -p "$dir"
 printf '%s\n' "${order[@]}" >"$dir/order"
@@ -140,4 +140,5 @@ if [[ -n $steps_only ]]; then printf '# queue-record %s\n%s' "$dir" "$body"; exi
 authorize "Stage the J414c trial queue ${order[*]} (one boot each, then back to the home)" "$script"
 touch "$dir/installed"
 ln -sfn "${dir##*/}" "$queues/latest"
-echo "Queue ${order[*]} is armed (from $running). Reboot when ready; the last trial returns to the home ($HOME_NAME) unless it stays. Afterwards: factory/report"
+"$factory/plan" "${order[@]}" || echo 'The plan could not be shown; the queue is armed all the same.' >&2
+echo "Queue ${order[*]} is armed (from $running). Reboot when ready. This plan again: factory/plan. To cancel first: factory/queue --cancel"

@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""factory/plan [TRIAL...]: what each boot of a queue does and what is expected of you.
+
+Without arguments: the latest queue. factory/queue prints this after arming. Changes nothing.
+How far a boot gets comes from the trial itself (limit, stay). The rest is trials/<t>/about, one key=value a line:
+    learn=   what this boot tells us
+    screen=  what is visible while it runs
+    you=     only if someone has to do something
+"""
+from pathlib import Path
+import re
+import sys
+import textwrap
+
+M2PM = Path(__file__).resolve().parent.parent
+
+
+def about(trial):
+    path = M2PM / 'trials' / trial / 'about'
+    lines = path.read_text().splitlines() if path.is_file() else []
+    return {k.strip(): v.strip() for k, _, v in (s.partition('=') for s in lines if '=' in s and not s.startswith('#'))}
+
+
+def show(place, name, rows):
+    print(f'\n{place:>4}  {name}')
+    for label, text in rows:
+        print(textwrap.fill(text, 100, initial_indent=f'      {label + ":":<9}', subsequent_indent=' ' * 15))
+
+
+def main():
+    order = sys.argv[1:]
+    if not order:
+        latest = M2PM / 'queues/latest'
+        if not (latest / 'order').is_file():
+            sys.exit('No queue recorded; use factory/plan TRIAL...')
+        order = (latest / 'order').read_text().split()
+        if (latest / 'cancelled').exists():
+            print('This queue was cancelled.')
+    for trial in order:
+        if not re.fullmatch('[a-z][a-z0-9]{5}', trial) or not (M2PM / 'trials' / trial).is_dir():
+            sys.exit(f'No such trial: {trial}')
+    print(f'One restart runs {len(order)} test boot{"s" * (len(order) != 1)}:')
+    stays = False
+    for i, trial in enumerate(order, 1):
+        home, info = M2PM / 'trials' / trial, about(trial)
+        limit = int((home / 'limit').read_text()) if (home / 'limit').is_file() else 40
+        stays = i == len(order) and (home / 'stay').exists()    # stay only counts on the last boot
+        if stays:
+            reaches = f'The login screen or desktop, and stays there. Its test takes at most {limit} s.'
+            you = info.get('you', 'Sign in and use it. Restart when you are done, to get your normal kernel back.')
+        else:
+            reaches = f'Its test, before anyone signs in (at most {limit} s). Then it restarts by itself.'
+            you = info.get('you', 'Nothing. Do not sign in or restart.')
+        missing = f'Not described. Add it to trials/{trial}/about.'
+        show(f'{i}/{len(order)}', trial, (('Reaches', reaches), ('Screen', info.get('screen', missing)),
+                                         ('You', you), ('Learn', info.get('learn', missing))))
+    if not stays:
+        show('end', 'your normal kernel', (('Reaches', 'The login screen, and stays there.'),
+                                           ('You', 'Sign in. The batch is over; factory/report has the results.')))
+    print()
+
+
+main()

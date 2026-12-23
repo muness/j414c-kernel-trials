@@ -20,7 +20,7 @@ kernel=$(jq -er .kernel_trial "$receipt")
 [[ -s $m2pm/trials/$kernel/bundle/lib/receipt.json ]] || { echo "$old's kernel trial $kernel is not prepared any more" >&2; exit 1; }
 mkdir "$dst"
 trap 'rm -rf -- "$dst"' ERR
-for f in commit cmdline limit test loader; do [[ ! -e $src/$f ]] || cp -p "$src/$f" "$dst/$f"; done
+for f in commit cmdline limit test loader about; do [[ ! -e $src/$f ]] || cp -p "$src/$f" "$dst/$f"; done
 echo "$kernel" >"$dst/base"
 case $stay in
     stay) : >"$dst/stay" ;;

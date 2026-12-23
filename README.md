@@ -75,6 +75,16 @@ factory/queue --cleanup wfmn02 wfnap2            # one approval: install, arm th
 factory/report                                   # every trial: passed, failed, never ran or unknown
 ```
 
+After arming, `factory/queue` lists every boot in order: how far it gets, what appears on screen, whether you have to do
+anything, and what it should teach. `factory/plan` shows the list again. The descriptions come from a small file per trial,
+`trials/<trial>/about`:
+
+```
+learn=Whether the screen still works after a suspend
+screen=A moving test pattern, then black for about 10 seconds
+you=Only if someone has to do something, such as sign in
+```
+
 A trial is armed at most once. If a trial kernel dies before Linux starts, the queue ends there and the Mac should return
 to its known-good kernel. That recovery path has not been needed in a batch yet.
 
