@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=dsmain
+kernel_release=7.4.0-j414c-rwmain-9f68cf94
+boot_id=28d22f1b-d145-4696-830c-9e519b136612
+error_lines=129
+limit_s=300
+elapsed_s=41
+wall_s=52
+next=vd7392
+chain=armed

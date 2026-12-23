@@ -1,0 +1,11 @@
+2026-12-23T13:20:05-0500 up=54.10 armed-by=dsmain
+2026-12-23T13:20:27-0500 up=2.97 returned-to-home home=nv7685 release=7.4.0-j414c-vd7392-c2bca467 from=spent
+2026-12-23T13:20:27-05:00 up=3.33 booted
+2026-12-23T13:20:27-05:00 up=3.42 alarm-armed seconds=320
+2026-12-23T13:20:27-05:00 up=3.52 identity-ok
+2026-12-23T13:20:28-05:00 up=3.63 test-start
+2026-12-23T13:20:52-05:00 up=26.54 test-exit=0
+2026-12-23T13:20:52-05:00 up=26.78 logs-saved
+2026-12-23T13:20:52-0500 up=26.98 chained-next=dc7636
+2026-12-23T13:20:52-05:00 up=26.99 chain-armed=dc7636
+2026-12-23T13:20:53-05:00 up=27.05 reboot-requested

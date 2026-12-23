@@ -1,0 +1,35 @@
+{
+ "trial": "dc7636",
+ "kernel": "7.4.0-j414c-dc7636-6c0c36c4",
+ "probes": {
+  "display": {
+   "completed": true,
+   "effect": true,
+   "before_sleep": {
+    "source": "mpv",
+    "seconds": 5.8,
+    "display_mailbox_irqs": 270,
+    "per_message_wakeups": 286,
+    "batch_wakeups": 1480
+   },
+   "slept": 1,
+   "after_sleep": {
+    "source": "mpv",
+    "seconds": 5.2,
+    "display_mailbox_irqs": 40,
+    "per_message_wakeups": 75,
+    "batch_wakeups": 1232
+   },
+   "display_faults": 0,
+   "took_s": 18.1
+  }
+ },
+ "failed_units": [
+  "session-1.scope"
+ ],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

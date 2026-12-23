@@ -28,8 +28,9 @@ TRIALS = {
     'cf7427': ['cpufreq'], 'cf7641': ['cpufreq'], 'bt7347': ['bt_sleep'],
     'wfmn02': ['irq', 'wifi_nap', 'wifi_idle'], 'irthr2': ['irq'], 'wfnap2': ['wifi_nap'], 'wfidl2': ['wifi_idle'],
     'dsmain': ['video', 'display'], 'vd7392': ['video'], 'dc7636': ['display'],
+    'dsmn02': ['display'], 'dcmsg2': ['display'],
 }
-CONTROLS = {'rwmain', 'rwslp1', 'wfmain', 'wfmn02', 'dsmain'}
+CONTROLS = {'rwmain', 'rwslp1', 'wfmain', 'wfmn02', 'dsmain', 'dsmn02'}
 HOTSPOT = 'iPhone'    # NetworkManager profile: the home network never gets quiet enough for the Wi-Fi probes
 
 
@@ -559,9 +560,39 @@ def draw(path):
     return 'console'
 
 
-# linux#7636: display firmware messages are handled in batches, not with one high-priority wakeup each.
+PANEL = '389c00000.dcp'    # the display processor of the built-in screen; docked monitors have their own
+EARLY = 'dcp_recv_msg_early'    # linux#7636 only: takes in each message before a worker runs
+
+
+def message_runs(lines):
+    """Worker runs caused by the built-in screen's firmware messages, and where they ran."""
+    found = {'high_priority_runs': 0, 'batch_runs': 0, 'on_little': 0, 'on_big': 0, 'all_messages': 0, 'all_batch_runs': 0}
+    frames, waiting = {}, set()
+    for line in lines:
+        if m := re.search(r'workqueue_queue_work: work struct=(\S+) function=\S+(?: \[\w+\])? workqueue=(\S+)', line):
+            found['all_batch_runs'] += m[2].startswith('dcp-iomfb-rx-')
+            if m[2] in (f'rtkit-{PANEL}', f'dcp-iomfb-rx-{PANEL}'):
+                found['batch_runs' if m[2].startswith('dcp') else 'high_priority_runs'] += 1
+                waiting.add(m[1])
+        elif m := re.search(r'\[(\d+)\].*workqueue_execute_start: work struct (\S+): ', line):
+            if m[2] in waiting:
+                waiting.remove(m[2])
+                found['on_little' if int(m[1]) in LITTLE else 'on_big'] += 1
+        elif m := re.search(r'drm_vblank_event_delivered: .*crtc=(\d+)', line):
+            frames[m[1]] = frames.get(m[1], 0) + 1
+        elif ' early: ' in line:
+            found['all_messages'] += 1
+    return found | {'frames': max(frames.values(), default=0)}
+
+
+# linux#7636: display firmware messages are handled in batches, not with one high-priority worker run each.
+# Plain main has one run per message, so there high_priority_runs is also the number of messages.
 def display():
     facts = {}
+    fixed = f' {EARLY}\t' in Path('/proc/kallsyms').read_text()
+    kprobes = [f'p:rows/early appledrm:{EARLY} endpoint=%x1:u8'] if fixed else []
+    events = ['workqueue/workqueue_queue_work', 'workqueue/workqueue_execute_start', 'drm/drm_vblank_event_delivered'] + \
+        (['rows/early'] if fixed else [])
     with clip(5) as path:
         for name in ('before_sleep', 'after_sleep'):
             if name == 'after_sleep':
@@ -572,21 +603,18 @@ def display():
                 sh('rtcwake', '-d', 'rtc0', '-m', 'freeze', '-s', '10', timeout=60)
                 facts['slept'] = int(read(success)) - slept
                 time.sleep(3)
-            with tracing(['workqueue/workqueue_execute_start']) as lines:
-                messages, start = interrupts('289c08000.mbox-recv') + interrupts('315c08000.mbox-recv'), time.monotonic()
+            with tracing(events, kprobes) as lines:
+                irqs, start = interrupts('389c08000.mbox-recv'), time.monotonic()
                 source = draw(path)
-                ran = lines()
                 facts[name] = {'source': source, 'seconds': round(time.monotonic() - start, 1),
-                               'display_mailbox_irqs': interrupts('289c08000.mbox-recv') + interrupts('315c08000.mbox-recv') - messages,
-                               'per_message_wakeups': sum('function apple_rtkit_rx_work' in s for s in ran),
-                               'batch_wakeups': sum('function dcp_iomfb_rx_work' in s for s in ran)}
+                               'mailbox_irqs': interrupts('389c08000.mbox-recv') - irqs, **message_runs(lines())}
     dmesg = sh('dmesg').stdout
     facts['display_faults'] = len(re.findall(r'apple-dcp.*(?:crash|timed out|timeout|overflow)', dmesg, re.I))
     runs = [facts[n] for n in ('before_sleep', 'after_sleep') if n in facts]
-    if any(r['source'] != 'desktop' and r['per_message_wakeups'] + r['batch_wakeups'] < 300 for r in runs):
+    if any(r['source'] != 'desktop' and r['high_priority_runs'] + r['batch_runs'] < 100 for r in runs):
         raise RuntimeError(f'inconclusive: the screen was hardly updated: {facts}')
     return facts.get('slept') == 1 and not facts['display_faults'] and \
-        all(r['batch_wakeups'] > r['per_message_wakeups'] for r in runs), facts
+        all(0 < r['all_batch_runs'] < 0.8 * r['all_messages'] for r in runs), facts
 
 
 def announce(trial):

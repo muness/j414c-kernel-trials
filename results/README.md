@@ -2,7 +2,7 @@
 
 ## 2026-12-23
 
-Three batches on `main` `9f68cf94d437`, 18 boots, one boot per trial. Docked and on power. Nothing here measures power.
+Four batches on `main` `9f68cf94d437`, 21 boots, one boot per trial. Docked and on power. Nothing here measures power.
 
 | PR | Trial | Plain `main` | With the change | Posted |
 |---|---|---|---|---|
@@ -16,8 +16,9 @@ Three batches on `main` `9f68cf94d437`, 18 boots, one boot per trial. Docked and
 | [#7640](https://github.com/aurora-silicon/linux/pull/7640) idle task placement | `ea7640` | 60/60 on efficiency cores | 57/60. No gain | [row](https://github.com/aurora-silicon/linux/pull/7640#issuecomment-8000565465) |
 | [#7641](https://github.com/aurora-silicon/linux/pull/7641) CPU frequency | `cf7641` | Same | Same. No benefit expected on M2 | [row](https://github.com/aurora-silicon/linux/pull/7641#issuecomment-8000564335) |
 | [#7427](https://github.com/aurora-silicon/linux/pull/7427) CPU frequency | `cf7427` | Same | Same | Not posted: that version had a known bug |
+| [#7392](https://github.com/aurora-silicon/linux/pull/7392) video decoding | `vd7392` | 2.02 interrupts per frame | 1.14 at normal speed, same picture | Being posted |
 
-The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain` and `wfmn02`.
+The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain`, `wfmn02` and `dsmain`.
 
 ### Runs that don't count
 
@@ -27,8 +28,9 @@ The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain` and `wfmn02`.
 | `ir7638` | Passed, but none of the interrupts it tried has a handler thread, which is what the change affects. Replaced by `irthr2` |
 | `irthr1` | The check started before the Wi-Fi device existed. Replaced by `irthr2` |
 | `wfmain` (Wi-Fi checks), `wf7652`, `wf7352` | The desktop's power hook had switched Wi-Fi power saving off, so the code under test never ran. Replaced by `wfmn02`, `wfnap2` and `wfidl2` |
+| `dc7636`, and the display check in `dsmain` | Marked as passed, but the check was wrong: it counted messages from the docked monitors too, watched the wrong display processors for interrupts, and only showed that work moved to a new queue, not that there was less of it. The screen did work before and after a suspend |
 
 ### Files
 
 Each trial has `facts.json` (measurements), `trial.json` (exactly what was booted), `status` and `breadcrumbs` (how the
-boot went). `tests/` holds the three versions of the check script that were used; `trial.json` says which one.
+boot went). `tests/` holds the versions of the check script that were used; `trial.json` says which one.

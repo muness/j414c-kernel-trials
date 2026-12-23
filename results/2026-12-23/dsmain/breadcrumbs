@@ -1,0 +1,10 @@
+2026-12-23T13:19:13-0500 up=3.18 returned-to-home home=nv7685 release=7.4.0-j414c-rwmain-9f68cf94 from=spent
+2026-12-23T13:19:13-05:00 up=3.39 booted
+2026-12-23T13:19:13-05:00 up=3.48 alarm-armed seconds=320
+2026-12-23T13:19:13-05:00 up=3.54 identity-ok
+2026-12-23T13:19:14-05:00 up=3.66 test-start
+2026-12-23T13:20:05-05:00 up=53.69 test-exit=0
+2026-12-23T13:20:05-05:00 up=53.92 logs-saved
+2026-12-23T13:20:05-0500 up=54.11 chained-next=vd7392
+2026-12-23T13:20:05-05:00 up=54.12 chain-armed=vd7392
+2026-12-23T13:20:05-05:00 up=54.17 reboot-requested

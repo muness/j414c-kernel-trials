@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=vd7392
+kernel_release=7.4.0-j414c-vd7392-c2bca467
+boot_id=db2e188e-4d85-4e4b-a6d8-067330601e64
+error_lines=11
+limit_s=300
+elapsed_s=24
+wall_s=26
+next=dc7636
+chain=armed

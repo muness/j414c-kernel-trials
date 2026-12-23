@@ -37,8 +37,8 @@ Mac returns to its normal kernel.
 | `psimon` | [#7639](https://github.com/aurora-silicon/linux/pull/7639) | A pressure monitor started from a performance core runs on the efficiency cores |
 | `irq` | [#7638](https://github.com/aurora-silicon/linux/pull/7638) | An interrupt's handler thread follows the requested CPU mask |
 | `eas` | [#7640](https://github.com/aurora-silicon/linux/pull/7640) | A nearly idle task wakes on an efficiency core at least 45 of 60 times |
-| `video` | [#7392](https://github.com/aurora-silicon/linux/pull/7392) | VP9 at normal speed costs one decoder interrupt per frame instead of two, and the picture still matches software decoding exactly. Not run on a trial kernel yet |
-| `display` | [#7636](https://github.com/aurora-silicon/linux/pull/7636) | Display firmware messages are handled in batches while the screen updates, before and after a suspend. Not run yet |
+| `video` | [#7392](https://github.com/aurora-silicon/linux/pull/7392) | VP9 at normal speed costs one decoder interrupt per frame instead of two, and the picture still matches software decoding exactly |
+| `display` | [#7636](https://github.com/aurora-silicon/linux/pull/7636) | Display firmware messages take fewer worker runs than there are messages, before and after a suspend. The first version of this check was wrong; the corrected one has not run yet |
 | `cpufreq` | [#7427](https://github.com/aurora-silicon/linux/pull/7427), [#7641](https://github.com/aurora-silicon/linux/pull/7641) | Clocks still rise and fall as before. M2 never parks clusters, so this only shows nothing got worse |
 
 ## Repeating a result

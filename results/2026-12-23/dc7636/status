@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=dc7636
+kernel_release=7.4.0-j414c-dc7636-6c0c36c4
+boot_id=c4e719f7-8865-4545-bb1b-5462343f0898
+error_lines=49
+limit_s=300
+elapsed_s=19
+wall_s=30
+next=-
+chain=none

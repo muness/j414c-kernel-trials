@@ -1,0 +1,29 @@
+{
+ "trial": "vd7392",
+ "kernel": "7.4.0-j414c-vd7392-c2bca467",
+ "probes": {
+  "video": {
+   "completed": true,
+   "effect": true,
+   "frames": 600,
+   "normal_speed_s": 9.54,
+   "normal_speed_irqs_per_frame": 1.14,
+   "full_speed_s": [
+    1.42,
+    1.43,
+    1.43
+   ],
+   "full_speed_irqs_per_frame": [
+    2.03,
+    2.02,
+    2.03
+   ],
+   "same_picture_as_software": true,
+   "took_s": 22.8
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-eDP-1"
+ ]
+}

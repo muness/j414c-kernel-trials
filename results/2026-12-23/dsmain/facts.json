@@ -1,0 +1,52 @@
+{
+ "trial": "dsmain",
+ "kernel": "7.4.0-j414c-rwmain-9f68cf94",
+ "probes": {
+  "video": {
+   "completed": true,
+   "effect": false,
+   "frames": 600,
+   "normal_speed_s": 9.55,
+   "normal_speed_irqs_per_frame": 2.02,
+   "full_speed_s": [
+    1.43,
+    1.43,
+    1.43
+   ],
+   "full_speed_irqs_per_frame": [
+    2.02,
+    2.02,
+    2.02
+   ],
+   "same_picture_as_software": true,
+   "took_s": 22.7
+  },
+  "display": {
+   "completed": true,
+   "effect": false,
+   "before_sleep": {
+    "source": "mpv",
+    "seconds": 5.2,
+    "display_mailbox_irqs": 71,
+    "per_message_wakeups": 1336,
+    "batch_wakeups": 0
+   },
+   "slept": 1,
+   "after_sleep": {
+    "source": "mpv",
+    "seconds": 5.9,
+    "display_mailbox_irqs": 627,
+    "per_message_wakeups": 1902,
+    "batch_wakeups": 0
+   },
+   "display_faults": 0,
+   "took_s": 17.5
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

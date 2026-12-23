@@ -1,0 +1,12 @@
+{
+ "trial": "vd7392",
+ "main": "9f68cf94d437cafa5a8a548faa98431260fe767e",
+ "pr": 7392,
+ "pr_head": "2e255b369e7fc641577c9854661389beac3cb4e3",
+ "kernel_release": "7.4.0-j414c-vd7392-c2bca467",
+ "kernel_commit": "c2bca4672ffb6849fc1e9e3d26e42b29e93eb272",
+ "loader": "ld995r",
+ "cmdline": "root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@,x-systemd.device-timeout=0 zswap.enabled=0 rootfstype=btrfs user4k=on quiet splash loglevel=0 systemd.show_status=false rd.udev.log_level=0 vt.global_cursor_default=0 plymouth.ignore-serial-consoles nvme_apple.flush_interval=0",
+ "limit_s": 300,
+ "test": "tests/2c8682e74a09.py"
+}
