@@ -1,0 +1,42 @@
+{
+ "trial": "dcmsg2",
+ "kernel": "7.4.0-j414c-dc7636-6c0c36c4",
+ "probes": {
+  "display": {
+   "completed": true,
+   "effect": false,
+   "before_sleep": {
+    "source": "mpv",
+    "seconds": 5.7,
+    "mailbox_irqs": 1221,
+    "high_priority_runs": 0,
+    "batch_runs": 1215,
+    "on_little": 1176,
+    "on_big": 39,
+    "all_messages": 1589,
+    "all_batch_runs": 1479,
+    "frames": 8
+   },
+   "slept": 1,
+   "after_sleep": {
+    "source": "mpv",
+    "seconds": 5.2,
+    "mailbox_irqs": 1212,
+    "high_priority_runs": 0,
+    "batch_runs": 1204,
+    "on_little": 1150,
+    "on_big": 54,
+    "all_messages": 1237,
+    "all_batch_runs": 1216,
+    "frames": 7
+   },
+   "display_faults": 0,
+   "took_s": 21.2
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-eDP-1"
+ ]
+}

@@ -1,0 +1,10 @@
+2026-12-23T15:34:25-0500 up=33.44 armed-by=dsmn02
+2026-12-23T15:34:47-0500 up=3.29 returned-to-home home=nv7685 release=7.4.0-j414c-dc7636-6c0c36c4 from=spent
+2026-12-23T15:34:47-05:00 up=3.46 booted
+2026-12-23T15:34:47-05:00 up=3.56 alarm-armed seconds=320
+2026-12-23T15:34:48-05:00 up=3.64 identity-ok
+2026-12-23T15:34:48-05:00 up=3.75 test-start
+2026-12-23T15:35:20-05:00 up=34.41 test-exit=1
+2026-12-23T15:35:20-05:00 up=34.64 logs-saved
+2026-12-23T15:35:21-0500 up=34.72 home-armed home=nv7685
+2026-12-23T15:35:21-05:00 up=34.74 reboot-requested

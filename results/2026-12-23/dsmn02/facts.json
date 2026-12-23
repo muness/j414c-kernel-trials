@@ -1,0 +1,44 @@
+{
+ "trial": "dsmn02",
+ "kernel": "7.4.0-j414c-rwmain-9f68cf94",
+ "probes": {
+  "display": {
+   "completed": true,
+   "effect": false,
+   "before_sleep": {
+    "source": "mpv",
+    "seconds": 5.2,
+    "mailbox_irqs": 1213,
+    "high_priority_runs": 1213,
+    "batch_runs": 0,
+    "on_little": 1158,
+    "on_big": 55,
+    "all_messages": 0,
+    "all_batch_runs": 0,
+    "frames": 7
+   },
+   "slept": 1,
+   "after_sleep": {
+    "source": "mpv",
+    "seconds": 5.4,
+    "mailbox_irqs": 1220,
+    "high_priority_runs": 1220,
+    "batch_runs": 0,
+    "on_little": 1169,
+    "on_big": 51,
+    "all_messages": 0,
+    "all_batch_runs": 0,
+    "frames": 8
+   },
+   "display_faults": 0,
+   "took_s": 19.1
+  }
+ },
+ "failed_units": [
+  "session-1.scope"
+ ],
+ "displays": [
+  "card1-DP-3",
+  "card1-eDP-1"
+ ]
+}

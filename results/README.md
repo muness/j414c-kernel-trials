@@ -2,7 +2,7 @@
 
 ## 2026-12-23
 
-Four batches on `main` `9f68cf94d437`, 21 boots, one boot per trial. Docked and on power. Nothing here measures power.
+Five batches on `main` `9f68cf94d437`, 23 boots, one boot per trial. Docked and on power. Nothing here measures power.
 
 | PR | Trial | Plain `main` | With the change | Posted |
 |---|---|---|---|---|
@@ -17,8 +17,11 @@ Four batches on `main` `9f68cf94d437`, 21 boots, one boot per trial. Docked and 
 | [#7641](https://github.com/aurora-silicon/linux/pull/7641) CPU frequency | `cf7641` | Same | Same. No benefit expected on M2 | [row](https://github.com/aurora-silicon/linux/pull/7641#issuecomment-8000564335) |
 | [#7427](https://github.com/aurora-silicon/linux/pull/7427) CPU frequency | `cf7427` | Same | Same | Not posted: that version had a known bug |
 | [#7392](https://github.com/aurora-silicon/linux/pull/7392) video decoding | `vd7392` | 2.02 interrupts per frame | 1.14 at normal speed, same picture | [row](https://github.com/aurora-silicon/linux/pull/7392#issuecomment-8003954565) |
+| [#7636](https://github.com/aurora-silicon/linux/pull/7636) display messages | `dcmsg2` | 1213 high-priority worker runs in 5 s, one per message | 1215 normal-priority runs. Almost nothing is batched | On the PR |
 
-The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain`, `wfmn02` and `dsmain`.
+In #7636's own boot, the trial is marked failed because the check asks for at least 20% fewer runs than messages.
+
+The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain`, `wfmn02`, `dsmain` and `dsmn02`.
 
 ### Runs that don't count
 
@@ -28,7 +31,7 @@ The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain`, `wfmn02` and 
 | `ir7638` | Passed, but none of the interrupts it tried has a handler thread, which is what the change affects. Replaced by `irthr2` |
 | `irthr1` | The check started before the Wi-Fi device existed. Replaced by `irthr2` |
 | `wfmain` (Wi-Fi checks), `wf7652`, `wf7352` | The desktop's power hook had switched Wi-Fi power saving off, so the code under test never ran. Replaced by `wfmn02`, `wfnap2` and `wfidl2` |
-| `dc7636`, and the display check in `dsmain` | Marked as passed, but the check was wrong: it counted messages from the docked monitors too, watched the wrong display processors for interrupts, and only showed that work moved to a new queue, not that there was less of it. The screen did work before and after a suspend |
+| `dc7636`, and the display check in `dsmain` | Marked as passed, but the check was wrong: it counted messages from the docked monitors too, watched the wrong display processors for interrupts, and only showed that work moved to a new queue, not that there was less of it. The screen did work before and after a suspend. Replaced by `dsmn02` and `dcmsg2` |
 
 ### Files
 

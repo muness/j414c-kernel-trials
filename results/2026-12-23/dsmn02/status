@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=dsmn02
+kernel_release=7.4.0-j414c-rwmain-9f68cf94
+boot_id=8d96f51e-37ad-4b2b-8c2b-c61ca02da82d
+error_lines=32
+limit_s=300
+elapsed_s=20
+wall_s=32
+next=dcmsg2
+chain=armed

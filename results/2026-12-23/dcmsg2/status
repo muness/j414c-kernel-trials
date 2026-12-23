@@ -1,0 +1,13 @@
+result=fail
+exit=1
+identity=ok
+timed_out=no
+trial=dcmsg2
+kernel_release=7.4.0-j414c-dc7636-6c0c36c4
+boot_id=c9af8835-d22b-4a39-b499-b4d0d921a85a
+error_lines=47
+limit_s=300
+elapsed_s=22
+wall_s=33
+next=-
+chain=none
