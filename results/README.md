@@ -23,6 +23,21 @@ In #7636's own boot, the trial is marked failed because the check asks for at le
 
 The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain`, `wfmn02`, `dsmain` and `dsmn02`.
 
+### U-Boot: the built-in keyboard
+
+Two more batches, 4 boots, on the plain `main` kernel, undocked, with someone at the keyboard. They test
+[u-boot#163](https://github.com/aurora-silicon/u-boot/pull/163) on firmware **13.5 only** and say nothing about 27.2, the
+firmware that PR is for.
+
+| | `ub163q`: the PR unchanged | `ub163b`: the PR plus [a 13.5 check](2026-12-23/ub163b/source.diff) |
+|---|---|---|
+| U-Boot registers the built-in keyboard | No | Yes |
+| Keys work in U-Boot's menu | No | Yes |
+| Keyboard and trackpad work in Linux | Yes | Yes |
+| Keyboard controller crashes | 0 | 0 |
+
+One boot of each. The menu is U-Boot's own `bootmenu`, not Limine. Posted: [row](https://github.com/aurora-silicon/u-boot/pull/163#issuecomment-8009092145).
+
 ### Runs that don't count
 
 | Trial | Why |
@@ -32,6 +47,7 @@ The plain `main` boots are `rwmain`, `rwslp1` (suspend), `wfmain`, `wfmn02`, `ds
 | `irthr1` | The check started before the Wi-Fi device existed. Replaced by `irthr2` |
 | `wfmain` (Wi-Fi checks), `wf7652`, `wf7352` | The desktop's power hook had switched Wi-Fi power saving off, so the code under test never ran. Replaced by `wfmn02`, `wfnap2` and `wfidl2` |
 | `dc7636`, and the display check in `dsmain` | Marked as passed, but the check was wrong: it counted messages from the docked monitors too, watched the wrong display processors for interrupts, and only showed that work moved to a new queue, not that there was less of it. The screen did work before and after a suspend. Replaced by `dsmn02` and `dcmsg2` |
+| `ub163p`, `ub163a` (menu check only) | U-Boot's menu ran behind the Aura logo, so nobody could use it. Keyboard and trackpad worked in Linux, without a crash. Replaced by `ub163q` and `ub163b` |
 
 ### Files
 

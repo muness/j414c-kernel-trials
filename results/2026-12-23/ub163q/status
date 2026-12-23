@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=ub163q
+kernel_release=7.4.0-j414c-rwmain-9f68cf94
+boot_id=6c92a9cf-4c24-4c1b-909e-28d2412056e9
+error_lines=3
+limit_s=200
+elapsed_s=9
+wall_s=11
+next=ub163b
+chain=armed
