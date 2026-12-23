@@ -1,0 +1,12 @@
+{
+ "trial": "bt7347",
+ "main": "9f68cf94d437cafa5a8a548faa98431260fe767e",
+ "pr": 7347,
+ "pr_head": "c1c9f45dc4f0cff8b5698a6fb88653cfd059aab8",
+ "kernel_release": "7.4.0-j414c-bt7347-4d7fd602",
+ "kernel_commit": "4d7fd60260c9d4126dcea8e4dd398a9b9fed7047",
+ "loader": "ld995r",
+ "cmdline": "root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@,x-systemd.device-timeout=0 zswap.enabled=0 rootfstype=btrfs user4k=on quiet splash loglevel=0 systemd.show_status=false rd.udev.log_level=0 vt.global_cursor_default=0 plymouth.ignore-serial-consoles nvme_apple.flush_interval=0",
+ "limit_s": 200,
+ "test": "tests/3a3953570991.py"
+}

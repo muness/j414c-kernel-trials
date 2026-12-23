@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=cf7427
+kernel_release=7.4.0-j414c-cf7427-883fd890
+boot_id=00705311-1e01-4959-ba3b-5c6d7f9240bd
+error_lines=79
+limit_s=200
+elapsed_s=26
+wall_s=27
+next=cf7641
+chain=armed

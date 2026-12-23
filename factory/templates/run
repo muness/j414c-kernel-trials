@@ -1,0 +1,197 @@
+#!/usr/bin/bash
+# Test-service wrapper for trial @TRIAL@. Generated; do not edit.
+#   run           verify the boot identity, run the trial's test once under a hard @LIMIT@ s limit
+#                 of awake time,
+#                 save the kernel logs, a filtered error log, power snapshots and a status file,
+#                 arm the next queued trial if there is one, then request the reboot at once.
+#   run --check   exit 0 only on this trial's boot: its release and its Stage 2 in
+#                 /chosen/aurora,trial (the release alone is shared by device-tree-only trials).
+#                 The test and alarm units use it as ExecCondition, so a sibling trial's units are
+#                 skipped without consuming anything.
+# The alarm unit stays the backstop: it reboots @ALARM@ s after this service starts. Both the
+# test limit and the alarm count CLOCK_MONOTONIC time (monotimer): suspended time is not counted.
+set -uo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+umask 027
+trial=@TRIAL@
+rel=@REL@
+root=@ROOT@
+lib=@LIB@
+state=@STATE@
+limit=@LIMIT@
+stay=@STAY@
+reboot=(@REBOOT@)
+force=(@FORCE@)
+alarmstop=(@ALARMSTOP@)
+stage=m1n1/j414c-$trial.bin
+chosen=$root/proc/device-tree/chosen
+modules=$root/usr/lib/modules/$rel
+start=$SECONDS
+mono_start=$("$lib/monotimer" now 2>/dev/null) || mono_start=
+
+this_boot() {
+    local running
+    read -r running <"$root/proc/sys/kernel/osrelease" || return 1
+    [[ $running == "$rel" ]] && printf '%s\0' "$stage" | cmp -s - "$chosen/aurora,trial"
+}
+if [[ ${1-} == --check ]]; then this_boot; exit; fi
+this_boot || { echo "not the $trial trial boot; nothing done"; exit 0; }
+cd "$state" || exit 1
+mv -T run-once started || exit 1
+crumb() {
+    local up
+    read -r up _ <"$root/proc/uptime"
+    printf '%s up=%s %s\n' "$(date -Is)" "$up" "$1" >>breadcrumbs
+    sync breadcrumbs
+}
+crumb booted
+read -r boot_id <"$root/proc/sys/kernel/random/boot_id"
+read -r running <"$root/proc/sys/kernel/osrelease"
+mkdir -p results
+exec >>run.log 2>&1
+date -Is; echo "trial=$trial boot_id=$boot_id release=$running limit=${limit}s"
+
+# Trial identity. The kernel release is shared by device-tree-only trials, so the Stage 2 the
+# selector booted (/chosen/aurora,trial) and its three measurements identify the trial.
+# Every check must hold; no reliance on errexit, which bash ignores inside an `if` condition.
+check() { "$@" || { echo "Identity check failed: $*"; return 1; }; }
+# shellcheck disable=SC2329 # both are called through check
+dt_is() { printf '%s\0' "$1" | cmp - "$2"; }
+# shellcheck disable=SC2329
+runtime_files() { (cd "$modules" && sha256sum --strict -c "$lib/runtime.sha256"); }
+identity() {
+    local i record
+    check test "$running" = "$rel" || return 1
+    check dt_is "$stage" "$chosen/aurora,trial" || return 1
+    check test -f consumed || return 1
+    check test "$(cat returned 2>/dev/null)" = "$boot_id" || return 1
+    check cmp "$lib/kernel.notes" "$root/sys/kernel/notes" || return 1
+    check cmp "$lib/appledrm.notes" "$root/sys/module/appledrm/notes/.note.gnu.build-id" || return 1
+    check cmp "$lib/uki.prop" "$chosen/aurora,j414c-uki-sha256" || return 1
+    check dt_is 13.5 "$chosen/asahi,os-fw-version" || return 1
+    for i in 0 1 2; do
+        record=$chosen/aurora,boot-security/measurement@$i
+        check cmp "$lib/measurement-$i" "$record/sha256" || return 1
+        echo "measurement $i $(tr -d '\0' <"$record/component") $(od -An -v -tx1 "$record/sha256" | tr -d '[:space:]')"
+    done
+    check runtime_files || return 1
+}
+
+rc=97
+identity_state=failed
+timed_out=no
+if identity; then
+    identity_state=ok
+    crumb identity-ok
+    timeout -k 1 4 "$lib/snapshot" results/before || echo "snapshot before: exit $?"
+    crumb test-start
+    echo "test-start at +$((SECONDS - start)) s"
+    # The limit runs on CLOCK_MONOTONIC (monotimer), so time the machine spends suspended
+    # during the test is not counted. SIGTERM at the limit, SIGKILL 2 s later.
+    (cd results && TRIAL=$trial TRIAL_LIB=$lib exec "$lib/monotimer" "$limit" 2 -- "$lib/test")
+    rc=$?
+    case $rc in
+        124|137) timed_out=yes; echo "Test exceeded ${limit}s of monotonic time and was killed" ;;
+        125) timed_out=unkillable; echo "Test did not exit after SIGKILL" ;;
+    esac
+    crumb "test-exit=$rc"
+else
+    crumb identity-FAILED
+fi
+[[ $identity_state == ok ]] && { timeout -k 1 4 "$lib/snapshot" results/after || echo "snapshot after: exit $?"; }
+result=fail
+[[ $identity_state == ok && $rc == 0 ]] && result=pass
+nxt=-
+[[ -s next ]] && read -r nxt <next
+chain=none
+# elapsed_s: monotonic (awake) seconds since this wrapper started; wall_s includes suspend.
+elapsed() {
+    local now
+    now=$("$lib/monotimer" now 2>/dev/null) && [[ -n $mono_start ]] || { echo -; return; }
+    echo $(( ${now%.*} - ${mono_start%.*} ))
+}
+write_status() {
+    printf 'result=%s\nexit=%s\nidentity=%s\ntimed_out=%s\ntrial=%s\nkernel_release=%s\nboot_id=%s\nerror_lines=%s\nlimit_s=%s\nelapsed_s=%s\nwall_s=%s\nnext=%s\nchain=%s\n' \
+        "$result" "$rc" "$identity_state" "$timed_out" "$trial" "$running" "$boot_id" "$1" "$limit" "$(elapsed)" "$((SECONDS - start))" "$nxt" "$chain" >status.tmp
+    sync status.tmp
+    mv -f status.tmp status
+    sync -f status
+}
+write_status pending
+
+# Raw logs first, then the filter. dmesg -x prefixes every line with "facility:level:".
+timeout -k 1 3 dmesg --color=never -x >kernel.dmesg || echo "dmesg: exit $?"
+timeout -k 1 4 journalctl -b -k --no-pager -o short-monotonic >kernel.journal || echo "journalctl: exit $?"
+# An error line is one the kernel logged at err or worse, or a fault report from a splat, oops,
+# panic, stall or hung task. Case sensitive, anchored on the kernel's own fixed wording:
+# "iommu: Default domain type" and similar informational lines can no longer match.
+fault_re='^kern *:(emerg|alert|crit|err) *:|-+\[ cut here \]-+|\] (BUG|Oops|Kernel panic)\b|Unable to handle kernel|Internal error: |Call trace:|SError Interrupt|rcu: INFO: .*stall|blocked for more than [0-9]+ seconds'
+grep -E "$fault_re" kernel.dmesg >kernel.errors
+errors=$(wc -l <kernel.errors)
+write_status "$errors"
+sync kernel.dmesg kernel.journal kernel.errors run.log
+crumb logs-saved
+
+# Queue: arm the next trial. A failed test does not stop the queue (its trials are independent);
+# a failed identity does. Nothing before this point arms anything, so a reset, hang or kill
+# earlier leaves the marker ready for the home and ends the queue.
+if [[ $nxt != - ]]; then
+    if [[ $identity_state == ok && $nxt =~ ^[a-z][a-z0-9]{5}$ ]] &&
+        timeout -k 1 15 "$root/usr/local/lib/j414c-$nxt/marker" chain "$trial"; then
+        chain=armed
+        crumb "chain-armed=$nxt"
+    else
+        chain=failed
+        crumb "chain-FAILED=$nxt"
+    fi
+    write_status "$errors"
+fi
+echo "result=$result exit=$rc error_lines=$errors next=$nxt chain=$chain elapsed=$(elapsed) s awake, $((SECONDS - start)) s wall"
+sync -f "$state"
+
+# The test ended normally: end the alarm and every process it started, on this boot only. The
+# alarm also re-checks alarm-cancelled before it would reboot, so a stop that races its deadline
+# cannot reboot a machine that stays. (systemctl stop alone was not enough while the alarm waited
+# in a foreground child: with KillMode=process the child outlived the unit.)
+stop_alarm() {
+    local pid
+    printf '%s\n' "$boot_id" >alarm-cancelled; sync alarm-cancelled
+    "${alarmstop[@]}" || echo "alarm stop: exit $?"
+    if [[ -s alarm.pid ]]; then
+        pid=$(<alarm.pid)
+        if [[ $pid =~ ^[0-9]+$ ]] && [[ $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) == *"j414c-$trial/alarm"* ]]; then
+            kill -TERM "$pid" 2>/dev/null
+        fi
+    fi
+}
+stop_alarm
+
+# Stay (trials/<trial>/stay): the last trial of a queue keeps running as the session's kernel
+# after its test instead of rebooting. The marker is already ready for the home, so the next
+# restart boots the home. A test that hung, or a failed identity, still reboots.
+if ((stay)) && [[ $nxt == - && $identity_state == ok && $timed_out == no ]]; then
+    crumb "staying result=$result"
+    [[ $result == pass ]] && exit 0
+    exit 1
+fi
+
+# Nothing else is armed: arm the home for this reboot, so aura boots it directly instead of going
+# through the boot menu and its hand-off first (one start less). Best effort: where it is refused
+# or fails, the marker stays ready and the hand-off arms the home as before.
+if [[ $chain != armed ]]; then
+    timeout -k 1 15 "$lib/marker" home || crumb home-not-armed
+fi
+
+# Done: reboot now rather than waiting for the alarm. A clean shutdown that has not finished
+# after @GRACE@ s is stuck; force it. The test unit has KillMode=process, so this child survives
+# the unit's stop and the final kill of all processes ends it when the shutdown is not stuck.
+crumb reboot-requested
+(
+    sleep @GRACE@
+    crumb reboot-forced 2>/dev/null
+    sync
+    "${force[@]}"
+) &
+"${reboot[@]}"
+[[ $result == pass ]] && exit 0
+exit $((rc ? rc : 1))

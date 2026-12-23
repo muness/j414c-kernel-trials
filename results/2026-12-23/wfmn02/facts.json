@@ -1,0 +1,81 @@
+{
+ "trial": "wfmn02",
+ "kernel": "7.4.0-j414c-rwmain-9f68cf94",
+ "probes": {
+  "irq": {
+   "completed": true,
+   "effect": false,
+   "irq": "182 brcmf_pcie_intr",
+   "chip": "PCI-MSI-0000:01:00.0",
+   "default": {
+    "effective": "0-11",
+    "thread_allowed": "0-11",
+    "thread_on": {
+     "8": 50
+    },
+    "fired": 843
+   },
+   "asked_0-3": {
+    "effective": "0-11",
+    "thread_allowed": "0-11",
+    "thread_on": {
+     "8": 50
+    },
+    "fired": 695
+   },
+   "took_s": 7.5
+  },
+  "wifi_nap": {
+   "completed": true,
+   "effect": false,
+   "rounds": [
+    {
+     "frames_per_s": 4.9,
+     "quiet_s": 19,
+     "pm2_sleep_ret_writes": [
+      20
+     ],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "5.396/23.184/100.805/21.406"
+    },
+    {
+     "frames_per_s": 5.0,
+     "quiet_s": 19,
+     "pm2_sleep_ret_writes": [
+      20
+     ],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "3.436/20.143/122.656/20.436"
+    }
+   ],
+   "all_pm2_sleep_ret_writes": [
+    200,
+    20,
+    200,
+    20
+   ],
+   "took_s": 60.9
+  },
+  "wifi_idle": {
+   "completed": true,
+   "effect": true,
+   "frames_per_s": 0.0,
+   "seconds": 30,
+   "quiet_s": 30,
+   "bcn_li_bcn_writes": 1,
+   "bcn_li_bcn_ever": 2,
+   "bcn_li_dtim_writes": 1,
+   "bcn_li_dtim_ever": 2,
+   "pm2_bcn_sleep_ret_writes": 1,
+   "pm2_bcn_sleep_ret_ever": 2,
+   "pm2_sleep_ret_ever": 3,
+   "took_s": 54.6
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

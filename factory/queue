@@ -1,0 +1,143 @@
+#!/usr/bin/bash
+# shellcheck disable=SC2016 # the root script is literal text, expanded by the root shell
+# factory/queue <t1> [<t2> ...]   one polkit prompt: install every listed prepared trial, arm t1.
+#     Reboot once. Each trial boot saves its logs, arms the next trial and reboots straight into
+#     it; the last one leaves the marker ready for the recorded home. After a trial that never
+#     reaches Linux (it resets, or needs one power cycle), the hand-off starts the home again.
+# factory/queue --cancel          one polkit prompt, before the reboot: cancel the armed queue
+#     (armed -> ready for the home) and remove every trial of it.
+# factory/queue --cleanup <t1> ...  the same, but first retire every finished installed trial
+#     (factory/cleanup's steps) in the same prompt.
+# factory/queue --print [--cleanup] <t1> ...  print the root script instead of running it.
+# factory/queue --steps <t1> ...  (factory/promote) the steps without preamble, after a record line.
+# Never reboots. Run as your user on the home desktop, or on a trial boot whose test is over
+# (stay mode, or stopped): templates/settled.sh says which boots qualify. The running trial's
+# files are never touched.
+set -euo pipefail
+export LC_ALL=C
+factory=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$factory")
+queues=$m2pm/queues
+print='' clean=''
+steps_only=''
+if [[ ${1-} == --print ]]; then print=1; shift; fi
+if [[ ${1-} == --steps ]]; then steps_only=1; shift; fi
+if [[ ${1-} == --cleanup ]]; then clean=1; shift; fi
+[[ $EUID != 0 && $# -ge 1 ]] || { sed -n '3,14p' "$0" >&2; exit 2; }
+# shellcheck source=SCRIPTDIR/templates/settled.sh
+source "$factory/templates/settled.sh"
+# shellcheck source=SCRIPTDIR/as-root.sh
+source "$factory/as-root.sh"
+running=$(settled_boot) || { echo 'Run on the home or on the boot of a trial whose test is over' >&2; exit 1; }
+home_record
+preamble='set -euo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+'$(<"$factory/templates/settled.sh")'
+[[ $EUID == 0 ]] && home_record && running=$(settled_boot) || { echo "Run on the home or on the boot of a trial whose test is over" >&2; exit 1; }
+'
+authorize() { # authorize <why> <root script>
+    if [[ -n $print ]]; then printf '%s\n' "$2"; exit 0; fi
+    as_root "$1" "$2"
+}
+
+if [[ $1 == --cancel ]]; then
+    # The armed queue as it is installed: the one trial with a pending arm, then each trial's
+    # `next`. queues/latest is not it when the root script was printed and run by hand.
+    [[ $# == 1 ]] || { sed -n '3,14p' "$0" >&2; exit 2; }
+    shopt -s nullglob; pend=(/var/lib/j414c-*/pending); shopt -u nullglob
+    [[ ${#pend[@]} == 1 ]] || { echo "No armed queue: ${#pend[@]} trials are pending (factory/cleanup removes installed trials)" >&2; exit 1; }
+    first=${pend[0]%/pending}; first=${first##*/j414c-}
+    order=("$first") t=$first
+    while [[ -s /var/lib/j414c-$t/next ]]; do
+        read -r t <"/var/lib/j414c-$t/next"
+        [[ $t =~ ^[a-z][a-z0-9]{5}$ && -s $m2pm/trials/$t/retire && " ${order[*]} " != *" $t "* ]] || { echo "Installed queue is not a chain at '$t'" >&2; exit 1; }
+        order+=("$t")
+    done
+    script=$preamble"printf 'armed\\nm1n1/j414c-%s.bin\\n' $first | cmp -s - /boot/efi/aura-try || { echo 'The marker is not armed for $first; nothing to cancel (factory/cleanup removes installed trials)' >&2; exit 1; }
+/usr/local/lib/j414c-$first/marker cancel
+"
+    for t in "${order[@]}"; do
+        [[ $t != "$running" ]] || { echo "Not retiring $t: it is the running trial" >&2; continue; }
+        printf -v step '/usr/bin/bash -c %q retire || echo "retire %s failed"\n' "$(<"$m2pm/trials/$t/retire")" "$t"
+        script+="echo '== retire $t'"$'\n'$step
+    done
+    script+="cat /boot/efi/aura-try; echo 'Queue cancelled; the marker is ready for the home.'"$'\n'
+    authorize "Cancel the armed J414c trial queue ${order[*]} and remove its trials" "$script"
+    [[ ! -s $queues/latest/order || $(tr '\n' ' ' <"$queues/latest/order") != "${order[*]} " ]] || touch "$queues/latest/cancelled"
+    exit
+fi
+
+order=("$@")
+qualified_aura=$(sed -n "s/^AURA_SHA = '\([0-9a-f]\{64\}\)'\$/\1/p" "$factory/common.py")
+[[ $qualified_aura =~ ^[0-9a-f]{64}$ ]] || { echo 'no AURA_SHA pin in factory/common.py' >&2; exit 1; }
+declare -A seen=()
+for t in "${order[@]}"; do
+    [[ $t =~ ^[a-z][a-z0-9]{5}$ ]] || { echo "bad trial name: $t" >&2; exit 2; }
+    [[ $t != "$running" ]] || { echo "$t is the running trial; it cannot be queued from its own boot" >&2; exit 2; }
+    [[ -z ${seen[$t]-} ]] || { echo "$t is listed twice; a queue runs each trial once" >&2; exit 2; }
+    seen[$t]=1
+    d=$m2pm/trials/$t
+    [[ -s $d/bundle/SHA256SUMS && -s $d/deploy && -s $d/retire ]] || { echo "$t is not prepared (factory/prepare $t)" >&2; exit 1; }
+    (cd "$d/bundle" && sha256sum --strict --status -c SHA256SUMS) || { echo "$t bundle does not match its manifest" >&2; exit 1; }
+    [[ $(jq -r .trial "$d/bundle/lib/receipt.json") == "$t" ]]
+    # A trial rides the qualified loader unless it says otherwise: when a boot with a new loader
+    # and a new kernel fails before Linux, nothing tells them apart. A loader trial names a
+    # registered loader (trials/<t>/loader -> loaders/<name>/pins.json) and its Stage 2 must carry
+    # exactly that Aura; it is announced here, before the prompt. Any other Aura is refused.
+    aura=$(jq -r '.parts[] | select(.kind == "aura") | .sha256' "$d/bundle/lib/receipt.json")
+    if [[ $aura != "$qualified_aura" ]]; then
+        loader=''; [[ ! -s $d/loader ]] || loader=$(<"$d/loader")
+        [[ $loader =~ ^[a-z][a-z0-9]{5}$ && $(jq -r .loader "$d/bundle/lib/receipt.json") == "$loader" &&
+           $(jq -r .sha256 "$m2pm/loaders/$loader/pins.json" 2>/dev/null) == "$aura" ]] ||
+            { echo "$t's Stage 2 carries Aura ${aura:0:12}, not the qualified ${qualified_aura:0:12} (common.py AURA_SHA), and names no registered loader with that Aura; not queued" >&2; exit 1; }
+        echo "LOADER TRIAL: $t boots Aura ${aura:0:12} (loaders/$loader: $(jq -r .note "$m2pm/loaders/$loader/pins.json")), not the qualified ${qualified_aura:0:12}." >&2
+    fi
+done
+n=${#order[@]}
+if [[ $running != home ]] && ! grep -q 'def arm_boot_refusal' "$m2pm/trials/${order[0]}/bundle/lib/marker"; then
+    echo "${order[0]} was prepared before trials could be armed from a trial boot; prepare it again or queue from the home" >&2; exit 1
+fi
+id=$(tr -d '-' </proc/sys/kernel/random/uuid)
+first=${order[0]}
+stage_bytes=$(stat -c %s "$m2pm/trials/$first/bundle/j414c-$first.bin")
+uki_bytes=0
+for t in "${order[@]}"; do uki_bytes=$((uki_bytes + $(stat -c %s "$m2pm/trials/$t/bundle/j414c-$t.efi") + 8388608)); done
+body="echo 'Queue $id: ${order[*]}'
+printf 'ready\\n%s\\n' \"\$HOME_STAGE\" | cmp - /boot/efi/aura-try || { echo \"The marker is not ready for the home (\$HOME_NAME)\" >&2; exit 1; }
+for p in /var/lib/j414c-*/pending; do [[ ! -e \$p ]] || { echo \"Another trial is pending: \$p\" >&2; exit 1; }; done
+# Space for the first Stage 2 beside the ESP reserve, and for every UKI on /boot, before anything is installed.
+[[ \$(df -B1 --output=avail /boot/efi | tail -1) -ge $((stage_bytes + 31457280 + 8192)) ]] || { echo 'Not enough free space on the ESP for the first Stage 2 and the 30 MiB reserve' >&2; exit 1; }
+[[ \$(df -B1 --output=avail /boot | tail -1) -ge $uki_bytes ]] || { echo 'Not enough free space on /boot for the queued UKIs' >&2; exit 1; }
+"
+if [[ -n $clean ]]; then
+    steps=$("$factory/cleanup" --steps) || exit 1
+    body+="# factory/cleanup's steps: retire finished trials before installing the queue
+set +e
+$steps
+set -e
+"
+fi
+body+="trap 'echo \"Stopped; nothing is armed. factory/cleanup removes what was installed.\" >&2' ERR
+"
+# Later trials first; the first trial is installed last and arms the marker last.
+for ((i = n - 1; i >= 0; i--)); do
+    t=${order[i]}
+    next=-; ((i + 1 < n)) && next=${order[i + 1]}
+    mode=queued; ((i == 0)) && mode=first
+    pin=$(sha256sum "$m2pm/trials/$t/bundle/SHA256SUMS" | cut -d' ' -f1)
+    printf -v step '/usr/bin/bash -c %q deploy %s %s %s %s\n' "$(sed "s/MANIFEST_PIN/$pin/" "$m2pm/trials/$t/deploy")" "$mode" "$id" "$((i + 1))/$n" "$next"
+    body+="echo '== $t ($mode $((i + 1))/$n, next $next)'"$'\n'$step
+done
+script=$preamble$body
+[[ -z $print ]] || authorize - "$script"
+dir=$queues/$(date +%Y%m%d-%H%M%S)-${id:0:8}
+mkdir -p "$dir"
+printf '%s\n' "${order[@]}" >"$dir/order"
+echo "$id" >"$dir/id"
+for t in "${order[@]}"; do echo "$(sha256sum "$m2pm/trials/$t/bundle/SHA256SUMS" | cut -d' ' -f1)  $t"; done >"$dir/pins"
+# --steps (factory/promote): print only the steps after a record line; the caller authorizes them
+# inside its own script and marks the record installed afterwards.
+if [[ -n $steps_only ]]; then printf '# queue-record %s\n%s' "$dir" "$body"; exit 0; fi
+authorize "Stage the J414c trial queue ${order[*]} (one boot each, then back to the home)" "$script"
+touch "$dir/installed"
+ln -sfn "${dir##*/}" "$queues/latest"
+echo "Queue ${order[*]} is armed (from $running). Reboot when ready; the last trial returns to the home ($HOME_NAME) unless it stays. Afterwards: factory/report"

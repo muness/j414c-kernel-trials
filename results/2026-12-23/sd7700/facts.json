@@ -1,0 +1,28 @@
+{
+ "trial": "sd7700",
+ "kernel": "7.4.0-j414c-sd7700-3aa0f571",
+ "probes": {
+  "sd": {
+   "completed": true,
+   "effect": true,
+   "reader": {
+    "power_state": "D3hot",
+    "runtime_status": "suspended",
+    "control": "auto",
+    "suspended_ms": 2305
+   },
+   "port": {
+    "power_state": "D3hot",
+    "runtime_status": "suspended",
+    "control": "auto",
+    "suspended_ms": 2230
+   },
+   "cycles": 10,
+   "took_s": 1.1
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-eDP-1"
+ ]
+}

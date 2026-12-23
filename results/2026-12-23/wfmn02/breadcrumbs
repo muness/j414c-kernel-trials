@@ -1,0 +1,10 @@
+2026-12-23T12:49:46-0500 up=3.18 returned-to-home home=nv7685 release=7.4.0-j414c-rwmain-9f68cf94 from=spent
+2026-12-23T12:49:46-05:00 up=3.33 booted
+2026-12-23T12:49:46-05:00 up=3.44 alarm-armed seconds=320
+2026-12-23T12:49:46-05:00 up=3.53 identity-ok
+2026-12-23T12:49:47-05:00 up=3.64 test-start
+2026-12-23T12:51:52-05:00 up=126.81 test-exit=0
+2026-12-23T12:51:52-05:00 up=127.01 logs-saved
+2026-12-23T12:51:52-0500 up=127.20 chained-next=irthr2
+2026-12-23T12:51:52-05:00 up=127.21 chain-armed=irthr2
+2026-12-23T12:51:52-05:00 up=127.26 reboot-requested

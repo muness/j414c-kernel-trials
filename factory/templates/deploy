@@ -1,0 +1,150 @@
+#!/usr/bin/bash
+# Stage the one-shot J414c trial @TRIAL@. Generated; run only through ./authorize or
+# factory/queue, which pin the bundle manifest. Never reboots.
+#   deploy                          install, place the Stage 2 on the ESP, arm the marker last
+#   deploy first <queue> <pos> <next|->   the same, as the first trial of a queue
+#   deploy queued <queue> <pos> <next|->  install a later queued trial: its Stage 2 is staged
+#       root-only in its state directory; the previous trial's chain step places and arms it
+set -Eeuo pipefail
+umask 077
+export PATH=/usr/bin:/bin LC_ALL=C
+trap 'echo "Stopped at line $LINENO; nothing is armed. ./retire removes what was installed." >&2' ERR
+trial=@TRIAL@
+src=@BUNDLE@
+dest=/usr/local/lib/j414c-$trial
+state=/var/lib/j414c-$trial
+rel=@REL@
+esp=/boot/efi
+E=$esp/m1n1/j414c-$trial.bin
+K=/boot/j414c-$trial.efi
+M=/usr/lib/modules/$rel
+U=/etc/systemd/system
+units=("j414c-$trial-return.service" "j414c-$trial-test.service" "j414c-$trial-alarm.service")
+mode=${1-single} queue=${2-} pos=${3-} next=${4--}
+case $mode in
+    single) [[ $# == 0 ]] ;;
+    first|queued) [[ $# == 4 && $queue =~ ^[0-9a-f]{32}$ && $pos =~ ^[0-9]+/[0-9]+$ && ($next == - || $next =~ ^[a-z][a-z0-9]{5}$) && $next != "$trial" ]] ;;
+    *) echo "usage: deploy [first|queued <queue> <pos> <next|->]" >&2; exit 2 ;;
+esac
+@SETTLED@
+[[ $EUID == 0 ]] || { echo "Run as root" >&2; exit 1; }
+# The recorded home, or a finished trial's boot (stay mode or stopped): settled_boot names it.
+home_record || exit 1
+running=$(settled_boot) || { echo "Run on the home ($HOME_NAME) or on the boot of a trial whose test is over" >&2; exit 1; }
+[[ $running != "$trial" ]] || { echo "$trial is the running trial; its files are not touched" >&2; exit 1; }
+[[ $trial != "$HOME_NAME" ]] || { echo "$trial is the recorded home; it is not a trial any more" >&2; exit 1; }
+[[ ! -e /var/lib/pacman/db.lck && ! -e $K.extra.d && ! -e $esp/aura-proxy ]]
+printf 'ready\n%s\n' "$HOME_STAGE" | cmp - "$esp/aura-try" || { echo "The marker is not ready for the home ($HOME_NAME)" >&2; exit 1; }
+"${HOME_VERIFY[@]}"
+# The home's measured boot identity (EFI variables, command line, notes, measurements) only exists
+# on the home itself; its installed files are checked from any boot.
+/usr/bin/python3 -I - "$running" "$HOME_ACK" <<'PY'
+import runpy, sys
+a = runpy.run_path(sys.argv[2])
+if sys.argv[1] == 'home':
+    a['boot_identity']()
+a['installed']()
+PY
+for p in "$K" "$E" "$dest" "$state" "${units[@]/#/$U/}"; do
+    [[ ! -e $p && ! -L $p ]] || { echo "Already exists: $p" >&2; exit 1; }
+done
+# One trial at a time: no other trial may be pending. A trial's Stage 2 stays on the ESP only
+# while it is pending; the home's, the retained dock0N and the stock Stage 2 files are not trials, and
+# the headroom check below accounts for the space they hold.
+for p in /var/lib/j414c-*/pending; do [[ ! -e $p ]] || { echo "Another trial is pending: $p" >&2; exit 1; }; done
+headroom() { [[ $(df -B1 --output=avail "$1" | tail -1) -ge $2 ]] || { echo "Not enough free space on $1: need $2 bytes" >&2; exit 1; }; }
+work=$(mktemp -d /var/lib/.j414c-$trial-XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+mkdir lib
+install -m600 "$src/SHA256SUMS" .
+echo 'MANIFEST_PIN  SHA256SUMS' | sha256sum -c -
+while read -r sum path; do
+    [[ $path =~ ^(lib/)?[A-Za-z0-9._-]+$ && $sum =~ ^[0-9a-f]{64}$ ]]
+    install -m600 "$src/$path" "$path"
+done <SHA256SUMS
+sha256sum --strict -c SHA256SUMS
+[[ $(jq -r '.trial, .kernel_release, .stage_path, .uki_path' lib/receipt.json | paste -sd' ') == "$trial $rel m1n1/j414c-$trial.bin j414c-$trial.efi" ]]
+[[ $mode == queued ]] || headroom "$esp" "$(( $(stat -c %s "j414c-$trial.bin") + $(jq -r .stage_min_free_bytes lib/receipt.json) + $(jq -r .marker_scratch_bytes lib/receipt.json) ))"
+headroom /boot "$(( $(stat -c %s "j414c-$trial.efi") + 8388608 ))"
+tree_hash() { (cd "$1"; [[ -z $(find . ! -type d ! -type f -print -quit) ]]; find . -type f -print0 | sort -z | xargs -0r sha256sum -z -- | sha256sum | cut -d' ' -f1); }
+expected=$(jq -r .module_tree_sha256 lib/receipt.json)
+install -d -m2750 -g @GROUP@ "$state"
+if [[ -e $M || -L $M ]]; then
+    # A device-tree-only trial shares its kernel trial's module tree. Use it only when it is
+    # byte-identical to the qualified tree; never replace it.
+    [[ -d $M && ! -L $M && $(tree_hash "$M") == "$expected" ]] || { echo "$M exists and differs from the qualified tree" >&2; rmdir "$state"; exit 1; }
+    echo "shared $rel" >"$state/modules"
+else
+    headroom /usr/lib/modules 1073741824
+    tar --no-same-owner -xf modules.tar
+    [[ $(tree_hash "$rel") == "$expected" ]]
+    chmod -R u=rwX,go=rX "$rel"
+    mv -nT "$rel" "$M"
+    [[ ! -e $rel && $(tree_hash "$M") == "$expected" ]]
+    echo "installed $rel" >"$state/modules"
+fi
+install -d -m755 "$dest"
+install -m644 lib/* "$dest/"
+for f in run marker alarm snapshot test mcc-dump slc-chase pstate-watch monotimer; do [[ ! -e $dest/$f ]] || chmod 755 "$dest/$f"; done
+for f in lib/*; do cmp "$f" "$dest/${f#lib/}"; done
+install -m640 -g @GROUP@ /dev/null "$state/run-once"
+install -m640 -g @GROUP@ /dev/null "$state/alarm-once"
+# The manifest the chain step checks the installed helpers against.
+install -m600 SHA256SUMS "$state/bundle.sha256"
+if [[ $mode != single ]]; then
+    printf '%s %s\n' "$queue" "$pos" >"$state/queue.tmp"
+    install -m640 -g @GROUP@ "$state/queue.tmp" "$state/queue"; rm -f "$state/queue.tmp"
+    if [[ $next != - ]]; then printf '%s\n' "$next" >"$state/next"; chmod 640 "$state/next"; chgrp @GROUP@ "$state/next"; fi
+fi
+for name in "${units[@]}"; do install -m644 "lib/$name" "$U/$name"; done
+systemd-analyze verify "${units[@]/#/$U/}"
+# Keep this trial's module tree until it has run: kernel-modules-hook's linux-modules-cleanup
+# deletes every tree that is neither the running release nor package-owned on every boot.
+keep=$U/linux-modules-cleanup.service.d/50-j414c-trials.conf
+cat >keep.conf <<'KEEP'
+@KEEPCONF@
+KEEP
+if [[ -e $keep || -L $keep ]]; then
+    cmp keep.conf "$keep" || { echo "$keep differs from the factory's; not changing it" >&2; exit 1; }
+else
+    install -D -m644 keep.conf "$keep"
+fi
+systemctl daemon-reload
+[[ $(systemctl show linux-modules-cleanup.service -p DropInPaths --value) == *"$keep"* ]] || { echo "linux-modules-cleanup.service does not pick up $keep" >&2; exit 1; }
+systemctl enable "${units[@]}"
+for name in "${units[@]}"; do
+    systemctl is-enabled "$name"
+    [[ $(systemctl show "$name" -p FragmentPath --value) == "$U/$name" && -z $(systemctl show "$name" -p DropInPaths --value) ]]
+done
+place() {
+    local tmp
+    tmp=$(mktemp "${2%/*}/.j414c-$trial-XXXXXXXX")
+    install -m644 "$1" "$tmp"
+    cmp "$1" "$tmp"
+    sync -f "$tmp"
+    mv -nT "$tmp" "$2"
+    [[ ! -e $tmp ]]
+    sync -f "$2"
+    cmp "$1" "$2"
+}
+place "j414c-$trial.efi" "$K"
+(cd "$M" && sha256sum --strict -c "$dest/runtime.sha256")
+modprobe -S "$rel" --show-depends appledrm
+if [[ $mode == queued ]]; then
+    install -m600 "j414c-$trial.bin" "$state/stage2.bin"
+    cmp "j414c-$trial.bin" "$state/stage2.bin"
+    sync -f "$state/stage2.bin"
+    echo "Queued $trial ($pos); the previous trial arms it after its logs are saved."
+    exit 0
+fi
+place "j414c-$trial.bin" "$E"
+headroom "$esp" "$(( $(jq -r .stage_min_free_bytes lib/receipt.json) + $(jq -r .marker_scratch_bytes lib/receipt.json) ))"
+"${HOME_VERIFY[@]}"
+"$dest/marker" arm
+cat "$esp/aura-try"
+if [[ $mode == first ]]; then
+    echo "Armed. The next restart boots the queue starting with $trial; each trial arms the next and the last returns to the home ($HOME_NAME)."
+else
+    echo "Armed. The next restart boots $trial once and returns to the home ($HOME_NAME) by itself."
+fi

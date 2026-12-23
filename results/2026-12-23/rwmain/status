@@ -1,0 +1,13 @@
+result=fail
+exit=1
+identity=ok
+timed_out=no
+trial=rwmain
+kernel_release=7.4.0-j414c-rwmain-9f68cf94
+boot_id=539a3aa3-b9a4-40f3-818c-144d6681d104
+error_lines=298
+limit_s=300
+elapsed_s=115
+wall_s=117
+next=sd7700
+chain=armed

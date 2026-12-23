@@ -1,0 +1,142 @@
+#!/usr/bin/python3
+"""factory/power-night: can a small power change be measured while the Mac is in use?
+
+  factory/power-night record DIR [HOURS]   log the power sensors once a second (default 8 hours)
+  factory/power-night report DIR           what those hours of real noise allow
+
+It needs no root and changes no settings. The recording alternates 20-minute stretches. In "quiet" ones it
+only listens. In "load" ones it keeps one efficiency core busy (lowest priority) for randomly chosen 20 s
+periods: a real change of known timing, which the report must find.
+
+The report cuts the log into pairs of 20 s periods, one off and one on in random order, drops the first 6 s
+of each, and averages the pair differences. For quiet stretches the on/off labels are made up afterwards, so
+any difference it finds is a false alarm, and a 0.2 W change added by hand shows how often it would be found.
+"""
+import glob
+import json
+import os
+import random
+import signal
+import statistics as st
+import subprocess
+import sys
+import time
+
+PERIOD, DROP, STRETCH, EFFECT = 20, 6, 1200, 0.2
+
+
+def rd(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+def cpu():
+    v = [int(x) for x in rd("/proc/stat").splitlines()[0].split()[1:9]]
+    return sum(v), v[3] + v[4]
+
+
+def record(out, hours):
+    os.makedirs(out, exist_ok=True)
+    h = next(x for x in glob.glob("/sys/class/hwmon/hwmon*") if rd(x + "/name") == "macsmc_hwmon")
+    labels = {rd(p): p.replace("_label", "_input") for p in glob.glob(h + "/power*_label")}
+    total, chip = labels["Total System Power"], labels["Heatpipe Power"]
+    battery = "/sys/class/power_supply/macsmc-battery/power_now"
+    caps = {int(c.split("/")[-2][3:]): int(rd(c)) for c in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpu_capacity")}
+    core = min(caps, key=lambda c: (caps[c], c))  # the first efficiency core
+    load = subprocess.Popen(["taskset", "-c", str(core), "nice", "-n", "19", sys.executable, "-c", "while True: pass"])
+    load.send_signal(signal.SIGSTOP)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    rnd, state, period, order = random.Random(), 0, None, (0, 1)
+    start = time.time()
+    lt, li = cpu()
+    try:
+        with open(os.path.join(out, "log.jsonl"), "a", buffering=1) as f:
+            while (now := time.time()) - start < hours * 3600:
+                el = now - start
+                kind = "load" if int(el // STRETCH) % 2 else "quiet"
+                p = int(el // PERIOD)
+                if p != period:
+                    period = p
+                    if p % 2 == 0:
+                        order = rnd.choice(((0, 1), (1, 0)))
+                    want = order[p % 2] if kind == "load" else 0
+                    if want != state:
+                        load.send_signal(signal.SIGCONT if want else signal.SIGSTOP)
+                        state = want
+                t, i = cpu()
+                f.write(json.dumps([round(now, 2), int(rd(total)) / 1e6, int(rd(chip)) / 1e6, int(rd(battery)) / 1e6,
+                                    round(100 * (1 - (i - li) / max(1, t - lt)), 1), kind, p, state]) + "\n")
+                lt, li = t, i
+                time.sleep(max(0.0, 1 - (time.time() - now)))
+    finally:
+        load.kill()
+
+
+def pairs(rows, kind):
+    """[(first, second, on_is_second)] of period means of total power; only whole pairs without a gap."""
+    per = {}
+    for t, total, chip, _batt, _cpu, k, p, state in rows:
+        if k == kind:
+            per.setdefault(p, []).append((t, total, state))
+    mean = {}
+    for p, v in per.items():
+        t0 = v[0][0]
+        keep = [x for x in v if x[0] - t0 >= DROP]
+        if len(v) >= PERIOD - 3 and v[-1][0] - t0 < PERIOD + 1 and len(keep) >= 8:
+            mean[p] = (st.mean(x[1] for x in keep), keep[-1][2])
+    return [(mean[p][0], mean[p + 1][0], mean[p + 1][1] == 1) for p in sorted(mean) if p % 2 == 0 and p + 1 in mean]
+
+
+def estimate(diffs):
+    """Change and 95% margin. The largest tenth at each end is pulled in, so one compile cannot decide it."""
+    d, n = sorted(diffs), len(diffs)
+    g = n // 10
+    w = [min(max(x, d[g]), d[n - 1 - g]) for x in diffs]
+    core = d[g:n - g]
+    return st.mean(core), 2.0 * st.stdev(w) / ((1 - 2 * g / n) * n ** 0.5)
+
+
+def report(out):
+    with open(os.path.join(out, "log.jsonl")) as f:
+        rows = [json.loads(x) for x in f]
+    quiet, load = pairs(rows, "quiet"), pairs(rows, "load")
+    total = [r[1] for r in rows]
+    print(f"{(rows[-1][0] - rows[0][0]) / 3600:.1f} h logged, total power {st.mean(total):.1f} W, swinging by {st.stdev(total):.1f} W (sd); "
+          f"CPU {st.mean(r[4] for r in rows):.0f}% busy")
+    rnd = random.Random(1)
+    if len(quiet) < 30:
+        print(f"quiet: only {len(quiet)} pairs so far, need 30")
+    else:
+        n = len(quiet)
+        sizes = [m for m in (90, 180, 360, 720, 1440) if m <= n] or [n]
+        if sizes[-1] != n:
+            sizes.append(n)
+        for m in sizes:
+            false = hit = 0
+            margins = []
+            for _ in range(1000):
+                # a stretch of m neighbouring pairs, on/off labels drawn at random
+                at = rnd.randrange(n - m + 1)
+                base = [(b - a) * rnd.choice((1, -1)) for a, b, _ in quiet[at:at + m]]
+                c, e = estimate(base)
+                margins.append(e)
+                false += abs(c) > e
+                c, e = estimate([x - EFFECT for x in base])
+                hit += c < -e
+            print(f"quiet: {m * 2 * PERIOD / 3600:4.1f} h of switching -> margin {st.median(margins):.2f} W, "
+                  f"finds a {EFFECT} W saving {hit / 10:.0f}% of the time, false alarms {false / 10:.0f}%")
+    if len(load) < 30:
+        print(f"load: only {len(load)} pairs so far, need 30")
+    else:
+        c, e = estimate([(b - a) if second else (a - b) for a, b, second in load])
+        print(f"load: one busy efficiency core costs {c:+.2f} W ± {e:.2f} over {len(load) * 2 * PERIOD / 3600:.1f} h: "
+              + ("found" if c > e else "NOT found"))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3 or sys.argv[1] not in ("record", "report"):
+        sys.exit(__doc__)
+    if sys.argv[1] == "record":
+        record(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 8.0)
+    else:
+        report(sys.argv[2])

@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=wfnap2
+kernel_release=7.4.0-j414c-wf7652-6f2e637d
+boot_id=db8b2b0b-4995-4574-b7f1-d3528eac8824
+error_lines=165
+limit_s=300
+elapsed_s=61
+wall_s=63
+next=wfidl2
+chain=armed

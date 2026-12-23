@@ -1,0 +1,160 @@
+#!/usr/bin/bash
+# report              every trial of the most recent queue: a summary table, then each trial
+# report <trial> [<results dir>]
+# Unprivileged, after the machine is back on the home. Reads /var/lib/j414c-<trial>
+# (group-readable), or the newest copy retire made under trials/<trial>/results/<boot id>.
+# Exit 0 only when every reported trial has a passing result.
+set -uo pipefail
+export LC_ALL=C
+m2pm=$(dirname "$(dirname "$(realpath "$0")")")
+root=${SETTLED_ROOT-}
+
+matches_queue() { [[ -z $2 || ( -r $1/queue && $(<"$1/queue") == "$2" ) ]]; }
+results_dir() { # results_dir <trial> [<queue id and position>]
+    local expected=${2-} copy latest='' live=$root/var/lib/j414c-$1
+    if [[ -d $live ]] && matches_queue "$live" "$expected"; then
+        printf '%s\n' "$live"
+        return
+    fi
+    for copy in "$m2pm/trials/$1"/results/*/; do
+        [[ -d $copy ]] || continue
+        matches_queue "$copy" "$expected" || continue
+        [[ -z $latest || $copy -nt $latest ]] && latest=$copy
+    done
+    [[ -n $latest ]] && printf '%s\n' "${latest%/}"
+}
+field() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1; }
+last_stage() { [[ -r $1/breadcrumbs ]] && tail -1 "$1/breadcrumbs" | cut -d' ' -f3-; }
+
+condition() { # <trial> <dir>: classify an attempt without a saved status.
+    local rel=$root/proc/sys/kernel/osrelease dt=$root/proc/device-tree/chosen/aurora,trial
+    local boot_id=$root/proc/sys/kernel/random/boot_id
+    if [[ -e $2/started ]]; then
+        if [[ -s $2/returned && -r $boot_id && $(<"$2/returned") == "$(<"$boot_id")" &&
+              -r $rel && $(<"$rel") == "$(jq -r .kernel_release "$root/usr/local/lib/j414c-$1/receipt.json" 2>/dev/null)" ]] &&
+            printf 'm1n1/j414c-%s.bin\0' "$1" | cmp -s - "$dt" &&
+            [[ $(systemctl show -p ActiveState --value "j414c-$1-test.service") == active ]]; then
+            echo running
+        else
+            echo interrupted
+        fi
+    elif [[ -e $2/cancelled ]]; then echo cancelled
+    elif [[ -e $2/abandoned ]]; then echo abandoned
+    elif [[ -e $2/consumed ]]; then echo no-result
+    elif [[ -e $2/pending ]]; then echo unknown
+    elif [[ -e $2/run-once ]]; then echo unrun
+    else echo unknown
+    fi
+}
+describe() {
+    case $1 in
+        running) echo 'test still running' ;;
+        interrupted) echo 'test started, but no final status survived' ;;
+        cancelled) echo 'cancelled before reboot' ;;
+        abandoned) echo 'arm was interrupted before confirmation and abandoned' ;;
+        no-result) echo 'one-shot was consumed, but no test status survived' ;;
+        unrun) echo 'installed, not started or pending' ;;
+        unknown) echo 'no evidence confirming whether the trial ran' ;;
+    esac
+}
+
+if [[ $# == 0 ]]; then
+    q=$(realpath -e "$m2pm/queues/latest" 2>/dev/null)
+    [[ -n $q && -s $q/order && -s $q/id ]] || { echo 'No queue recorded; use report <trial>' >&2; exit 2; }
+    mapfile -t order <"$q/order"
+    id=$(<"$q/id")
+    echo "# Queue $id  (${q##*/})  ${order[*]}"
+    [[ -e $q/installed ]] || echo 'Installation was not confirmed by the queue record.'
+    [[ -e $q/cancelled ]] && echo 'This queue was cancelled before the reboot.'
+    dt=$root/proc/device-tree/chosen/aurora,trial
+    boot_trial=
+    [[ ! -r $dt ]] || boot_trial=$(tr -d '\0' <"$dt")
+    echo "running now: $(<"$root/proc/sys/kernel/osrelease")  $boot_trial"
+    echo
+    printf '%-8s %-11s %-5s %-9s %-7s %-6s %-7s %-8s %s\n' trial result exit identity timeout errors elapsed chain last-breadcrumb
+    dirs=()
+    for i in "${!order[@]}"; do
+        t=${order[i]}
+        [[ $t =~ ^[a-z][a-z0-9]{5}$ ]] || { echo "Bad trial name in queue: $t" >&2; exit 2; }
+        dirs[i]=$(results_dir "$t" "$id $((i + 1))/${#order[@]}")
+        d=${dirs[i]}
+        if [[ -z $d ]]; then
+            printf '%-8s %-11s %s\n' "$t" unknown 'no record for this queue and position'
+            continue
+        fi
+        last=$(last_stage "$d")
+        if [[ ! -r $d/status ]]; then
+            c=$(condition "$t" "$d")
+            printf '%-8s %-11s %s%s\n' "$t" "$c" "$(describe "$c")" "${last:+ (last: $last)}"
+            continue
+        fi
+        s=$d/status
+        result=$(field result "$s")
+        printf '%-8s %-11s %-5s %-9s %-7s %-6s %-7s %-8s %s\n' "$t" "${result:-unknown}" "$(field exit "$s")" "$(field identity "$s")" \
+            "$(field timed_out "$s")" "$(field error_lines "$s")" "$(field elapsed_s "$s")s" "$(field chain "$s")" "$last"
+    done
+    rc=0
+    for i in "${!order[@]}"; do
+        if [[ -z ${dirs[i]} ]]; then rc=1; continue; fi
+        echo; echo "================================================================ ${order[i]}"
+        "$0" "${order[i]}" "${dirs[i]}" || rc=1
+    done
+    exit "$rc"
+fi
+
+trial=$1
+[[ $trial =~ ^[a-z][a-z0-9]{5}$ ]] || { echo 'bad trial name' >&2; exit 2; }
+dir=${2:-$(results_dir "$trial")} || { echo "No results for $trial (no installed or archived attempt)" >&2; exit 1; }
+cd "$dir" || exit 1
+echo "# $trial  ($dir)"
+if [[ -r queue ]]; then
+    nxt=-; for f in next next-taken; do [[ -s $f ]] && nxt=$(<"$f"); done
+    echo "queue position $(cut -d' ' -f2 queue), next: $nxt"
+fi
+if [[ -e pending ]]; then echo 'The one-shot trial is armed or has not returned (pending exists).'; fi
+[[ -e cancelled ]] && echo 'The trial was cancelled before reboot.'
+[[ -e abandoned ]] && echo 'An arm of this trial was interrupted before the marker write and abandoned.'
+echo; echo '## Breadcrumbs'
+if [[ -r breadcrumbs ]]; then cat breadcrumbs; else echo '(no breadcrumbs recorded)'; fi
+if [[ -r status ]]; then
+    for stage in booted identity-ok test-start test-exit= logs-saved reboot-requested; do
+        grep -q " $stage" breadcrumbs 2>/dev/null || echo "MISSING stage: $stage"
+    done
+else
+    state=$(condition "$trial" .)
+    echo "$state: $(describe "$state")"
+fi
+echo; echo '## Status'
+if [[ -r status ]]; then cat status; else echo '(no status file)'; fi
+echo; echo '## Power domains, before -> after the test'
+b=results/before a=results/after
+if [[ -r $b/domains.tsv && -r $a/domains.tsv ]]; then
+    join -t $'\t' -a1 -a2 -e '-' -o 0,1.2,2.2 "$b/domains.tsv" "$a/domains.tsv" |
+        awk -F'\t' '$2 != $3 {printf "  %-28s %s -> %s\n", $1, $2, $3; n++} END {if (!n) print "  (no domain changed state)"}'
+    printf '  on before: %s  on after: %s  (of %s)\n' "$(grep -c $'\ton$' "$b/domains.tsv")" "$(grep -c $'\ton$' "$a/domains.tsv")" "$(wc -l <"$a/domains.tsv")"
+else
+    echo '  (no genpd snapshots)'
+fi
+echo; echo '## Runtime PM changes (platform devices)'
+if [[ -r $b/devices.tsv && -r $a/devices.tsv ]]; then
+    join -t $'\t' -o 0,1.3,2.3 "$b/devices.tsv" "$a/devices.tsv" |
+        awk -F'\t' '$2 != $3 {printf "  %-44s %s -> %s\n", $1, $2, $3; n++} END {if (!n) print "  (none)"}'
+fi
+echo; echo '## state_synced = 0 after the test'
+[[ -r $a/state_synced.tsv ]] && awk -F'\t' '$3 == 0 {printf "  %s (%s)\n", $2, $1}' "$a/state_synced.tsv"
+[[ -r $a/pmgr-misc ]] && { echo; echo '## DRAM/fabric p-states after the test'; sed 's/^/  /' "$a/pmgr-misc"; }
+# The test's own summary files: every regular file at the top of results/.
+for f in results/*; do
+    [[ -f $f ]] || continue
+    echo; echo "## ${f#results/}"
+    head -n 150 "$f"
+    (($(wc -l <"$f") > 150)) && echo "  ... $(wc -l <"$f") lines, see $dir/$f"
+done
+echo; echo '## Filtered kernel errors'
+if [[ -r kernel.errors ]]; then
+    if [[ -s kernel.errors ]]; then cat kernel.errors; else echo '  (none)'; fi
+    echo "  raw logs: $dir/kernel.dmesg, $dir/kernel.journal"
+fi
+echo; echo '## Test output (run.log)'
+[[ -r run.log ]] && tail -n 40 run.log
+[[ -r status ]] && grep -qx 'result=pass' status

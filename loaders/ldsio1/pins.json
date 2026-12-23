@@ -1,0 +1,14 @@
+{
+  "name": "ldsio1",
+  "sha256": "fc3b94169e1e280d2a8c3b2195710c341259ae6449e9f1e24de201a5bc234e9d",
+  "size": 3899392,
+  "base": "2cf23900914a36d3f702e3c45540276f77d904d8",
+  "smp_blob": "284c1006a9a514b806a305398bcc8ac267840228",
+  "staged_paths": "docs/pmp-device-dvfs.md src/kboot.c src/sio.c src/smp.c tests/python/test_pmp_device_dvfs.py ",
+  "build_tag": "1.0.0b19-g2cf23900-dirty",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "build_cfg": "qualified",
+  "note": "ldave3 plus one change in src/sio.c: T602x keeps the earlier (protocol 9) SIO table layout in the high IOVA window"
+}

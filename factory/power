@@ -1,0 +1,319 @@
+#!/usr/bin/python3
+"""factory/power: does a change lower this Mac's power draw, and by how much?
+
+  factory/power NAME                          nothing changes: measures the noise of the test itself
+  factory/power NAME --off CMD --on CMD       CMD turns the change off / on (shell; sudo is fine)
+      --workloads idle,video,scroll           default idle
+      --rounds N   --seconds S   --settle S   default 8, 60, 15
+      --brightness N                          raw panel level, default 50; the keyboard light goes off
+  factory/power --selftest                    checks the arithmetic on made-up readings
+
+Each round measures off, on, on, off, so a steady drift (battery, heat) cancels out. The result is the
+mean of the per-round differences with a 95% margin. "no measurable difference" means the margin
+includes zero, not that the change does nothing.
+
+Run it from a plain terminal: unplugged, undocked, agents and VMs closed. Leave the Mac alone meanwhile.
+Results: power-results/NAME-<time>.json, and one line per workload in power-results/results.tsv.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+KIT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+OUT = os.path.join(KIT, "power-results")
+# Two-sided 95% Student t by degrees of freedom; from 11 on, the value for 10 is used (wider, so safe).
+T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228}
+ORDER = ("off", "on", "on", "off")
+BUSY = re.compile(r"^(omp|claude|codex|qemu-system.*|lxc-start|ffmpeg|cc1|rustc|ovnfs)$")
+SCROLL = """<!doctype html><meta charset=utf-8><style>body{margin:0;font:20px/1.6 sans-serif;background:#fff;color:#222}
+p{margin:0 auto;padding:12px 0;max-width:900px}</style><body><script>
+for(let i=0;i<1500;i++){const p=document.createElement('p');p.textContent=('Line '+i+' of a page that scrolls. ').repeat(8);document.body.append(p)}
+let y=0,last=0;function f(t){if(last)y+=(t-last)*0.6;last=t;if(y>document.body.scrollHeight-innerHeight)y=0;scrollTo(0,y);requestAnimationFrame(f)}
+requestAnimationFrame(f)</script>"""
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def sensor():
+    for label in glob.glob("/sys/class/hwmon/hwmon*/power*_label"):
+        if read(label) == "Total System Power":
+            return label[: -len("_label")] + "_input"
+    sys.exit("No 'Total System Power' sensor")
+
+
+def cpu_times():
+    v = [int(x) for x in read("/proc/stat").splitlines()[0].split()[1:9]]
+    return sum(v), v[3] + v[4]
+
+
+def summarize(rounds):
+    """rounds: [{'off': [w, w], 'on': [w, w]}, ...] -> watts; change < 0 means the fix saves power."""
+    diffs = [statistics.mean(r["on"]) - statistics.mean(r["off"]) for r in rounds]
+    change = statistics.mean(diffs)
+    margin = None
+    if len(diffs) > 1:
+        margin = T95[min(len(diffs) - 1, 10)] * statistics.stdev(diffs) / len(diffs) ** 0.5
+    return {
+        "off_w": statistics.mean(w for r in rounds for w in r["off"]),
+        "on_w": statistics.mean(w for r in rounds for w in r["on"]),
+        "change_w": change,
+        "margin_w": margin,
+        "round_changes_w": diffs,
+    }
+
+
+def verdict(s, null):
+    if s["margin_w"] is None:
+        return "one round: no margin, prove nothing with this"
+    if null:
+        ok = abs(s["change_w"]) <= s["margin_w"]
+        return f"test noise: smallest change this can show is about {s['margin_w']:.2f} W" + (
+            "" if ok else "; FALSE ALARM, off and on differ with nothing changed (expected 1 run in 20): run it again")
+    if abs(s["change_w"]) <= s["margin_w"]:
+        return "no measurable difference"
+    return "saves power" if s["change_w"] < 0 else "costs power"
+
+
+def selftest():
+    drift = [{"off": [5 + r, 5.3 + r], "on": [4.9 + r, 5.0 + r]} for r in range(4)]
+    s = summarize(drift)
+    assert abs(s["change_w"] + 0.2) < 1e-9 and s["margin_w"] < 1e-6, s
+    assert verdict(s, False) == "saves power"
+    noisy = [{"off": [5, 5], "on": [5 + d, 5 + d]} for d in (0.3, -0.3, 0.2, -0.2)]
+    assert verdict(summarize(noisy), False) == "no measurable difference"
+    assert verdict(summarize(noisy), True).startswith("test noise") and "FALSE" not in verdict(summarize(noisy), True)
+    costs = [{"off": [5, 5], "on": [5.5 + d, 5.5 + d]} for d in (0.01, -0.01, 0.02)]
+    assert verdict(summarize(costs), False) == "costs power"
+    assert "FALSE ALARM" in verdict(summarize(costs), True)
+    assert summarize(noisy[:1])["margin_w"] is None
+    print("selftest: ok")
+
+
+def problems():
+    found = []
+    if any(read(p) == "1" for p in glob.glob("/sys/class/power_supply/macsmc-ac/online")):
+        found.append("the charger or dock is plugged in")
+    for s in glob.glob("/sys/class/drm/card*-*/status"):
+        if "eDP" not in s and read(s) == "connected":
+            found.append("an external display is connected (" + s.split("/")[-2] + ")")
+    names = {read(p) for p in glob.glob("/proc/[0-9]*/comm")}
+    busy = sorted(n for n in names if BUSY.match(n))
+    if busy:
+        found.append("running: " + ", ".join(busy))
+    cap = int(read("/sys/class/power_supply/macsmc-battery/capacity") or 0)
+    if cap < 25:
+        found.append(f"battery at {cap}%, needs 25% or more")
+    return found
+
+
+class Workload:
+    """A full-screen window that hides everything else, so other windows stop drawing."""
+
+    def __init__(self, kind, tmp):
+        self.kind, self.tmp, self.proc = kind, tmp, None
+        self.log = os.path.join(tmp, kind + ".log")
+
+    def start(self):
+        if self.kind == "idle":
+            img = os.path.join(self.tmp, "still.png")
+            if not os.path.exists(img):
+                make(["-f", "lavfi", "-i", "color=c=0x808080:s=1920x1080", "-frames:v", "1", img])
+            cmd = ["mpv", "--no-config", "--fullscreen", "--no-osc", "--image-display-duration=inf", img]
+        elif self.kind == "video":
+            clip = os.path.join(self.tmp, "clip.mp4")
+            if not os.path.exists(clip):
+                make(["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60", "-t", "20", "-pix_fmt", "yuv420p",
+                      "-c:v", "libx264", "-preset", "veryfast", "-b:v", "8M", clip])
+            cmd = ["mpv", "--no-config", "--fullscreen", "--no-osc", "--no-audio", "--loop-file=inf", "--hwdec=auto", clip]
+        else:
+            page = os.path.join(self.tmp, "scroll.html")
+            with open(page, "w") as f:
+                f.write(SCROLL)
+            cmd = ["google-chrome-stable", "--user-data-dir=" + os.path.join(self.tmp, "chrome"), "--no-first-run",
+                   "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
+                   "--start-fullscreen", "--app=file://" + page]
+        with open(self.log, "w") as log:
+            self.proc = subprocess.Popen(cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        if self.proc is None:
+            return
+        for sig in (15, 9):
+            try:
+                os.killpg(self.proc.pid, sig)
+                self.proc.wait(5)
+                return
+            except ProcessLookupError:
+                return
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def make(args):
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args], check=True)
+
+
+def measure(path, seconds):
+    """Mean of the distinct readings (the sensor updates about once a second), CPU use, and the battery's own
+    figure for the same period as a cross-check."""
+    vals, last, batt = [], None, []
+    t0, i0 = cpu_times()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        v = read(path)
+        if v and v != last:
+            vals.append(int(v) / 1e6)
+            last = v
+            b = read("/sys/class/power_supply/macsmc-battery/power_now")
+            if b:
+                batt.append(abs(int(b)) / 1e6)
+        time.sleep(0.25)
+    t1, i1 = cpu_times()
+    if len(vals) < max(3, seconds // 4):
+        raise RuntimeError(f"only {len(vals)} sensor readings in {seconds} s")
+    return statistics.mean(vals), 100 * (1 - (i1 - i0) / max(1, t1 - t0)), statistics.mean(batt) if batt else 0.0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("name", nargs="?")
+    ap.add_argument("--off")
+    ap.add_argument("--on")
+    ap.add_argument("--workloads", default="idle")
+    ap.add_argument("--rounds", type=int, default=8)
+    ap.add_argument("--seconds", type=int, default=60)
+    ap.add_argument("--settle", type=int, default=15)
+    ap.add_argument("--brightness", type=int, default=50)
+    ap.add_argument("--rehearse", action="store_true", help="skip the condition checks and brightness; result is not evidence")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    if not a.name or not re.fullmatch(r"[A-Za-z0-9._-]+", a.name):
+        ap.error("NAME is needed: letters, digits, dot, dash, underscore")
+    if bool(a.off) != bool(a.on):
+        ap.error("give both --off and --on, or neither")
+    kinds = a.workloads.split(",")
+    if not set(kinds) <= {"idle", "video", "scroll"} or a.rounds < 1 or a.seconds < 5 or a.settle < 0:
+        ap.error("bad --workloads, --rounds, --seconds or --settle")
+    null = not a.off
+    path = sensor()
+
+    if not a.rehearse:
+        bad = problems()
+        if bad:
+            sys.exit("Not measuring:\n  - " + "\n  - ".join(bad))
+    if any("sudo" in (c or "") for c in (a.off, a.on)):
+        subprocess.run(["sudo", "-v"], check=True)
+        threading.Thread(target=lambda: [(time.sleep(60), subprocess.run(["sudo", "-n", "-v"])) for _ in iter(int, 1)],
+                         daemon=True).start()
+
+    each = 4 * a.rounds * (a.seconds + a.settle)
+    print(f"{a.name}: {', '.join(kinds)}; about {len(kinds) * each // 60 + 1} minutes. Leave the Mac alone.")
+    lights = {}
+    if not a.rehearse:
+        for dev, level in (("apple-panel-bl", a.brightness), ("kbd_backlight", 0)):
+            for cls in ("backlight", "leds"):
+                cur = read(f"/sys/class/{cls}/{dev}/brightness")
+                if cur:
+                    lights[(cls, dev)] = cur
+                    subprocess.run(["brightnessctl", "-q", "-c", cls, "-d", dev, "set", str(level)], check=True)
+    # Omarchy's screensaver and lock ignore systemd inhibitors; its own stay-awake setting holds them off.
+    was_awake = '"enabled":true' in subprocess.run(["omarchy-toggle-idle", "status"], capture_output=True, text=True).stdout
+    if not was_awake:
+        subprocess.run(["omarchy-toggle-idle", "stay-awake"], check=True, stdout=subprocess.DEVNULL)
+    inhibit = subprocess.Popen(["systemd-inhibit", "--what=sleep", "--who=factory/power", "--why=measuring power",
+                                "sleep", "infinity"], start_new_session=True)
+    tmp = tempfile.mkdtemp(prefix="power-")
+    result = {"name": a.name, "null": null, "off": a.off, "on": a.on, "rehearsal": a.rehearse, "kernel": os.uname().release,
+              "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "seconds": a.seconds, "settle": a.settle,
+              "brightness": a.brightness, "workloads": {}}
+    done = False
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit("interrupted"))
+    try:
+        for kind in kinds:
+            w = Workload(kind, tmp)
+            rounds, periods = [], []
+            try:
+                w.start()
+                time.sleep(min(a.settle, 10))
+                for r in range(a.rounds):
+                    got = {"off": [], "on": []}
+                    for state in ORDER:
+                        if not null:
+                            subprocess.run(getattr(a, state), shell=True, check=True)
+                        time.sleep(a.settle)
+                        watts, cpu, batt = measure(path, a.seconds)
+                        if not w.alive():
+                            raise RuntimeError(f"the {kind} window closed: {read(w.log)[-300:]}")
+                        if not a.rehearse and problems():
+                            raise RuntimeError("conditions changed: " + "; ".join(problems()))
+                        got[state].append(watts)
+                        periods.append({"round": r + 1, "state": state, "watts": round(watts, 3),
+                                        "battery_w": round(batt, 3), "cpu_pct": round(cpu, 1)})
+                        print(f"  {kind} round {r + 1} {state:3}  {watts:6.2f} W  battery {batt:6.2f} W  cpu {cpu:4.1f}%",
+                              flush=True)
+                    rounds.append(got)
+            finally:
+                w.stop()
+                if kind == "video":
+                    m = re.search(r"Using hardware decoding \((.+?)\)", read(w.log))
+                    result["video_decoder"] = m.group(1) if m else "software"
+            s = summarize(rounds)
+            s["verdict"], s["periods"] = verdict(s, null), periods
+            result["workloads"][kind] = s
+        done = True
+    finally:
+        if not null:
+            subprocess.run(a.off, shell=True)
+        for (cls, dev), cur in lights.items():
+            subprocess.run(["brightnessctl", "-q", "-c", cls, "-d", dev, "set", cur])
+        if not was_awake:
+            subprocess.run(["omarchy-toggle-idle", "allow-idle"], stdout=subprocess.DEVNULL)
+        os.killpg(inhibit.pid, 15)
+        shutil.rmtree(tmp, ignore_errors=True)
+        result["complete"] = done
+        os.makedirs(OUT, exist_ok=True)
+        dest = os.path.join(OUT, f"{a.name}-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        with open(dest, "w") as f:
+            json.dump(result, f, indent=1)
+
+    table = os.path.join(OUT, "results.tsv")
+    if not a.rehearse:
+        new = not os.path.exists(table)
+        with open(table, "a") as f:
+            if new:
+                f.write("started\tname\tworkload\toff_W\ton_W\tchange_W\tmargin_W\tverdict\tkernel\n")
+            for kind, s in result["workloads"].items():
+                m = "-" if s["margin_w"] is None else f"{s['margin_w']:.3f}"
+                f.write(f"{result['started']}\t{a.name}\t{kind}\t{s['off_w']:.3f}\t{s['on_w']:.3f}\t"
+                        f"{s['change_w']:+.3f}\t{m}\t{s['verdict']}\t{result['kernel']}\n")
+    print()
+    for kind, s in result["workloads"].items():
+        m = "no margin" if s["margin_w"] is None else f"± {s['margin_w']:.2f}"
+        print(f"{kind}: off {s['off_w']:.2f} W, on {s['on_w']:.2f} W, change {s['change_w']:+.2f} W ({m}): {s['verdict']}")
+    print("Saved " + dest)
+
+
+if __name__ == "__main__":
+    main()

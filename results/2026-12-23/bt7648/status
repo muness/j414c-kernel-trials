@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=bt7648
+kernel_release=7.4.0-j414c-bt7648-86d6a0b7
+boot_id=c11fed9c-a711-4f33-a7d2-a66d2ed85724
+error_lines=93
+limit_s=200
+elapsed_s=33
+wall_s=35
+next=ps7639
+chain=armed

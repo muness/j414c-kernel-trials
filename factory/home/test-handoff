@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2054 # qemu option values contain commas
+# test-handoff <home> <handoff-dir>: dock05-default/efi/test-efi, the TCG acceptance test the
+# installed dock05 hand-off passed (efi-acceptance.log), run against the home hand-off and menu
+# built by build-handoff, with the home's Stage 2 in place of dock05's. Private GPT/FAT disk,
+# U-Boot from boot-menu/tools, no host disks or firmware variables. Extra cases for the
+# promotion: the old ready(dock05) marker must not arm the home, a home Stage 2 of the right
+# size but other bytes must not be armed, and the RC command line, in the menu and compiled into
+# the hand-off, is rc-cmdline with no LUKS volume to wait for. Cases for the trial return
+# (handoff-trial-return.patch): a trial's spent marker arms the home; the home's own spent marker,
+# a trial's armed or ready marker and a marker that only resembles a trial's still get the RC.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$(dirname "$here")"); base=$(dirname "$m2pm")
+home=${1:?usage: test-handoff <home> <handoff-dir>}; dir=$(realpath "${2:?usage: test-handoff <home> <handoff-dir>}")
+[[ $home =~ ^[a-z][a-z0-9]{5}$ ]]
+menu=$base/boot-menu; tools=$menu/tools/root/usr
+export PATH="$tools/bin:$PATH" LD_LIBRARY_PATH="$tools/lib"
+work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
+stage=$m2pm/trials/$home/bundle/j414c-$home.bin
+stock=$base/stock-boot.0MNNMq/m1n1/boot.bin
+selector=$base/desktop-loader/j414c-selector.bin
+rc=$menu/j414c-rc.efi
+handoff=$dir/j414c-$home-handoff.efi
+echo "daede28eb2d98b51855679860c75f87bcfce7b40374381900c0c30584619d591  /usr/share/limine/BOOTAA64.EFI" | sha256sum -c --quiet
+(cd "$dir" && sha256sum -c --quiet SHA256SUMS)
+# The Recovery stanza and the RC image pin are the boot menu's; the RC stanza carries rc-cmdline.
+rcline=$(<"$here/rc-cmdline")
+stanza() { awk -v t="$1" '$0 == t {p=1} p && /^$/ {exit} p' "$2"; }
+cmp <(stanza '/Recovery - independent RAM root' "$dir/limine.conf") <(stanza '/Recovery - independent RAM root' "$menu/limine.conf")
+cmp <(stanza '/Omarchy - RC unencrypted' "$dir/limine.conf" | grep '^    path: ') <(stanza '/Omarchy - pinned RC fallback' "$menu/limine.conf" | grep '^    path: ')
+[[ $(stanza '/Omarchy - RC unencrypted' "$dir/limine.conf" | sed -n 's/^    cmdline: //p') == "$rcline" && $(grep -c 'rd\.luks\.' "$dir/limine.conf") == 0 ]]
+# The automatic fallback does not read the menu: its command line is the hand-off's own constant.
+python3 -I - "$handoff" "$rcline" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+assert data.count((sys.argv[2] + '\0').encode('utf-16-le')) == 1, 'rc-cmdline is not compiled into the hand-off exactly once'
+assert 'rd.luks.'.encode('utf-16-le') not in data, 'the hand-off still passes LUKS arguments to the RC'
+PY
+echo 'PASS compiled-in RC command line is rc-cmdline; no LUKS volume to wait for'
+disk=$work/esp.gpt; image=$disk@@1048576
+truncate -s 120M "$disk"; printf 'label: gpt\nstart=2048, size=239616, type=U, uuid=78c96ef4-9e41-493b-b093-d624abbfb1fc\n' | sfdisk --quiet "$disk"
+mformat -i "$image" -F -T 239616 ::
+mmd -i "$image" ::EFI ::EFI/BOOT ::EFI/J414c ::m1n1 ::boot ::boot/limine
+put() { mcopy -o -i "$image" "$1" "::$2"; }
+put "$handoff" EFI/BOOT/BOOTAA64.EFI
+put "$handoff" "EFI/J414c/j414c-$home-handoff.efi"
+put "$selector" m1n1/boot.bin; put "$stock" m1n1/j414c-stock.bin
+put "$stage" "m1n1/j414c-$home.bin"; put "$rc" EFI/J414c/j414c-rc.efi
+put "$m2pm/factory/seed/j414c-dock05.bin" m1n1/j414c-dock05.bin
+vm=(qemu-system-aarch64 -nodefaults -no-reboot -M virt,accel=tcg -cpu max -smp 1 -m 640 -nographic -serial stdio -monitor none -nic none -bios "$menu/tools/uboot-qemu/u-boot.bin" -drive "if=none,id=d,file=$disk,format=raw" -device virtio-blk-device,drive=d)
+run() { local s=0; timeout 12 "${vm[@]}" >"$work/serial" 2>&1 || s=$?; [[ $s == 0 || $s == 124 ]] || { cat "$work/serial"; exit 1; }; }
+expect() { grep -qF "$1" "$work/serial" || { cat "$work/serial"; exit 1; }; }
+mark() { printf '%s\nm1n1/j414c-%s.bin\n' "$1" "${2:-$home}"; }
+setmark() { mark "$@" | put - aura-try; }; ismark() { mark "$@" | cmp - <(mtype -i "$image" ::aura-try); }
+setmark ready; run; expect "Restarting once into $home"; ismark armed; echo 'PASS ready -> armed/readback -> reset; no UKI on ESP'
+setmark spent; run; expect 'starting verified RC'; ismark spent; echo 'PASS spent -> verified RC without reset or rearm'
+setmark armed; run; expect 'starting verified RC'; ismark spent; echo 'PASS stale armed -> spent -> verified RC'
+{ mark ready; printf x; } >"$work/invalid"; put "$work/invalid" aura-try; run; expect 'starting verified RC'; cmp "$work/invalid" <(mtype -i "$image" ::aura-try); echo 'PASS extended marker unchanged -> verified RC'
+setmark ready dock05; run; expect 'starting verified RC'; ismark ready dock05; echo 'PASS old home marker ready(dock05) unchanged -> verified RC, no arm'
+setmark spent pmtry1; run; expect "Restarting once into $home"; ismark armed; echo 'PASS spent trial marker -> home armed/readback -> reset'
+setmark spent a23456; run; expect "Restarting once into $home"; ismark armed; echo 'PASS spent trial marker, digits after the first letter -> home armed'
+for other in 'armed pmtry1' 'ready pmtry1'; do
+    # shellcheck disable=SC2086 # two words: state and name
+    setmark $other; run; expect 'starting verified RC'; ismark $other; echo "PASS $other (a trial's marker that is not spent) unchanged -> verified RC, no arm"
+done
+for bad in 'spent\nm1n1/j414c-PMTRY1.bin\n' 'spent\nm1n1/j414c-1mtry1.bin\n' 'spent\nm1n1/j414c-pm_ry1.bin\n' 'spent\nm1n1/j414x-pmtry1.bin\n' 'spent\nm1n1/j414c-pmtry1.bim\n' 'Spent\nm1n1/j414c-pmtry1.bin\n'; do
+    # shellcheck disable=SC2059 # the escapes in $bad are the point
+    printf "$bad" >"$work/like"; put "$work/like" aura-try; run; expect 'starting verified RC'; cmp "$work/like" <(mtype -i "$image" ::aura-try)
+    echo "PASS ${bad//\\n/ } is not a trial's spent marker: unchanged -> verified RC, no arm"
+done
+{ mark spent pmtry1; printf x; } >"$work/invalid"; put "$work/invalid" aura-try; run; expect 'starting verified RC'; cmp "$work/invalid" <(mtype -i "$image" ::aura-try); echo 'PASS extended spent trial marker unchanged -> verified RC'
+cp "$stage" "$work/bad"; printf X | dd of="$work/bad" bs=1 seek=3000 conv=notrunc status=none; put "$work/bad" "m1n1/j414c-$home.bin"
+setmark spent pmtry1; run; expect "failed to verify \\m1n1\\j414c-$home.bin"; expect 'starting verified RC'; ismark spent pmtry1; echo 'PASS spent trial marker, same-size stage tamper -> verified RC, no arm'
+setmark ready; run; expect "failed to verify \\m1n1\\j414c-$home.bin"; expect 'starting verified RC'; ismark ready; echo 'PASS same-size stage tamper -> verified RC, no arm'; put "$stage" "m1n1/j414c-$home.bin"
+printf damaged | put - EFI/J414c/j414c-rc.efi; run; expect 'pinned RC unavailable'; ismark ready; echo 'PASS damaged fallback -> stopped without arm'; put "$rc" EFI/J414c/j414c-rc.efi
+put "$stock" m1n1/boot.bin; setmark spent pmtry1; run; expect 'starting verified RC'; ismark spent pmtry1; echo 'PASS restored stock boot.bin cannot arm from a spent trial marker'
+setmark ready; run; expect 'starting verified RC'; ismark ready; echo 'PASS restored stock boot.bin cannot arm'; put "$selector" m1n1/boot.bin
+put /usr/share/limine/BOOTAA64.EFI EFI/BOOT/BOOTAA64.EFI; put "$base/stock-boot.0MNNMq/limine.conf" limine.conf
+vm+=(-device bochs-display)
+entry() { sed -e 's/^timeout: 8$/timeout: 0/' -e "s/^default_entry: 1$/default_entry: $1/" "$dir/limine.conf" | put - boot/limine/limine.conf; }
+entry 1; run; ismark armed; echo 'PASS actual Limine default -> armed'
+setmark spent pmtry1; run; ismark armed; echo 'PASS actual Limine default, spent trial marker -> armed'
+setmark spent; run; ismark spent; echo 'PASS actual Limine default, the home'"'"'s own spent marker -> not armed'
+entry 4; setmark spent; run; ismark armed; echo 'PASS actual Limine manual retry -> armed'
+printf 'armed\nm1n1/j414c-dock04.bin\n' >"$work/foreign"; put "$work/foreign" aura-try; run; cmp "$work/foreign" <(mtype -i "$image" ::aura-try); echo 'PASS actual Limine manual retry rejects a foreign armed marker unchanged'
+setmark spent dock05; run; ismark armed; echo 'PASS actual Limine manual retry, spent marker of another name -> armed'

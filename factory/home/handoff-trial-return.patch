@@ -1,0 +1,38 @@
+--- dock05/handoff.c
++++ dock05/handoff.c
+@@ -87,6 +87,26 @@
+     f->Close(f); return ok;
+ }
+ 
++/* A trial that aura Stage 1 took (armed -> spent) and that never returned its marker: exactly
++ * `spent\nm1n1/j414c-<name>.bin\n` for a six-character trial name that is not this home's. Its
++ * one attempt is over, so this start may arm the home as a ready marker does. The home's own
++ * spent marker (a home boot that was not acknowledged) is not a trial's and still gets the RC. */
++static BOOLEAN trial_spent(void) {
++    static const char head[]="spent\nm1n1/j414c-", tail[]=".bin\n";
++    EFI_FILE_HANDLE f=NULL;
++    if (root->Open(root,&f,MARKER,EFI_FILE_MODE_READ,0)!=EFI_SUCCESS) return FALSE;
++    char buf[sizeof ready]; UINTN n=sizeof buf;
++    BOOLEAN ok=f->Read(f,&n,buf)==EFI_SUCCESS && n==sizeof ready-1 && sizeof head-1+6+sizeof tail-1==sizeof ready-1 &&
++        !CompareMem(buf,(VOID *)head,sizeof head-1) && !CompareMem(buf+sizeof head-1+6,(VOID *)tail,sizeof tail-1) &&
++        CompareMem(buf,(VOID *)spent,n);
++    f->Close(f);
++    for (UINTN i=0; ok && i<6; i++) {
++        char c=buf[sizeof head-1+i];
++        ok=(c>='a' && c<='z') || (i && c>='0' && c<='9');
++    }
++    return ok;
++}
++
+ static BOOLEAN write_marker(const char *value) {
+     EFI_FILE_HANDLE f=NULL;
+     if (root->Open(root,&f,MARKER,EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE,0)!=EFI_SUCCESS) return FALSE;
+@@ -138,7 +158,7 @@
+     /* This stage embeds the qualified UKI digest and guarded U-Boot command.
+      * U-Boot checks board, firmware, policy, p4/p5 GUIDs and the ext4 UKI
+      * in RAM before bootefi; stock EFI must not substitute any ESP UKI. */
+-    if (selector && (marker_is(ready) || (manual && marker_is(spent))) &&
++    if (selector && (marker_is(ready) || (manual && marker_is(spent)) || trial_spent()) &&
+         matches(L"\\m1n1\\j414c-dock05.bin",4463629,"f90fe9c75d9db0399a8e42dbfd01394b9f7ec673b131485baadf4bc77dfeb511") && arm()) {
+         FreePool(rc);
+         Print(L"J414c: verified. Restarting once into dock05.\r\n");

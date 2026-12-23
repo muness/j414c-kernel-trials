@@ -1,0 +1,34 @@
+{
+ "trial": "bt7347",
+ "kernel": "7.4.0-j414c-bt7347-4d7fd602",
+ "probes": {
+  "bt_sleep": {
+   "completed": true,
+   "effect": true,
+   "paired": 0,
+   "off": {
+    "rtcwake_exit": 0,
+    "slept": 1,
+    "bluetooth_asleep_in": [
+     "D3hot"
+    ],
+    "bluetooth_errors": 0
+   },
+   "on": {
+    "rtcwake_exit": 0,
+    "slept": 1,
+    "bluetooth_asleep_in": [
+     "D3hot"
+    ],
+    "bluetooth_errors": 0
+   },
+   "devices_seen_after": 5,
+   "took_s": 31.0
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

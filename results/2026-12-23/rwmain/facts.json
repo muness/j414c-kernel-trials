@@ -1,0 +1,112 @@
+{
+ "trial": "rwmain",
+ "kernel": "7.4.0-j414c-rwmain-9f68cf94",
+ "probes": {
+  "sd": {
+   "completed": true,
+   "effect": false,
+   "reader": {
+    "power_state": "D0",
+    "runtime_status": "active",
+    "control": "on",
+    "suspended_ms": 0
+   },
+   "port": {
+    "power_state": "D0",
+    "runtime_status": "active",
+    "control": "auto",
+    "suspended_ms": 0
+   },
+   "cycles": 0,
+   "took_s": 10.0
+  },
+  "bt_off": {
+   "completed": false,
+   "effect": false,
+   "error": "TimeoutExpired: Command '('bluetoothctl', 'power', 'on')' timed out after 20 seconds",
+   "took_s": 55.0
+  },
+  "psimon": {
+   "completed": true,
+   "effect": false,
+   "allowed": "0-11",
+   "wakeups": 64,
+   "samples_on": {
+    "1": 60
+   },
+   "took_s": 6.3
+  },
+  "irq": {
+   "completed": true,
+   "effect": false,
+   "38 285408000.mailbox-recv": {
+    "before": "",
+    "asked": "0-3",
+    "effective": "0-11"
+   },
+   "39 28ec08000.mbox-recv": {
+    "before": "0-11",
+    "asked": "0-3",
+    "effective": "0-11"
+   },
+   "40 28ec08000.mbox-send": {
+    "before": "",
+    "asked": "0-3",
+    "effective": "0-11"
+   },
+   "41 2a2408000.mbox-recv": {
+    "before": "0-11",
+    "asked": "0-3",
+    "effective": "0-11"
+   },
+   "42 2a2408000.mbox-send": {
+    "before": "",
+    "asked": "0-3",
+    "effective": "0-11"
+   },
+   "43 2a6408000.mbox-recv": {
+    "before": "0-11",
+    "asked": "0-3",
+    "effective": "0-11"
+   },
+   "took_s": 0.0
+  },
+  "eas": {
+   "completed": true,
+   "effect": true,
+   "energy_aware": "1",
+   "wakes": 60,
+   "on_little": 60,
+   "util_est": 8,
+   "took_s": 18.0
+  },
+  "cpufreq": {
+   "completed": true,
+   "effect": true,
+   "idle_seconds": 15,
+   "verify_timer_fired_idle": 0,
+   "policy0": {
+    "busy_khz": 2424000,
+    "max_khz": 2424000,
+    "after_khz": 912000
+   },
+   "policy4": {
+    "busy_khz": 3504000,
+    "max_khz": 3504000,
+    "after_khz": 702000
+   },
+   "policy8": {
+    "busy_khz": 3504000,
+    "max_khz": 3504000,
+    "after_khz": 702000
+   },
+   "took_s": 25.1
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

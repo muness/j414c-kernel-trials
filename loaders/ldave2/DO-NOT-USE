@@ -1,0 +1,1 @@
+DO NOT BOOT WITH A DEVICE TREE THAT LINKS AVE1 TO pmp-venc1: request bit 33 crashed the T6021 PMP firmware (trials/pmave2/pmp-crash.dmesg, 2026-12-19).

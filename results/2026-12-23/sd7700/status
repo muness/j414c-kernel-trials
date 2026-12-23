@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=sd7700
+kernel_release=7.4.0-j414c-sd7700-3aa0f571
+boot_id=93c34163-8302-4cf8-8e81-31b1483dc58c
+error_lines=3
+limit_s=200
+elapsed_s=2
+wall_s=2
+next=bt7648
+chain=armed

@@ -1,0 +1,18 @@
+#!/usr/bin/bash
+# ./authorize          stage the one-shot @TRIAL@ boot (deploy), pinned to this bundle's manifest
+# ./authorize retire   remove this trial's installed artifacts after the trial
+# Generated; asks for your password through polkit. Neither action reboots.
+set -euo pipefail
+cd @TRIALDIR@
+case ${1-deploy} in
+    deploy)
+        pin=$(sha256sum bundle/SHA256SUMS | cut -d' ' -f1)
+        cmd=(/usr/bin/bash -c "$(sed "s/MANIFEST_PIN/$pin/" deploy)")
+        why="Stage the one-shot J414c trial @TRIAL@ boot and its test" ;;
+    retire)
+        cmd=(/usr/bin/bash -c "$(cat retire)")
+        why="Remove the finished J414c trial @TRIAL@" ;;
+    *) echo "usage: authorize [deploy|retire]" >&2; exit 2 ;;
+esac
+omarchy-shell -q omarchy.polkit expect "${cmd[*]}" "$why"
+exec pkexec "${cmd[@]}"

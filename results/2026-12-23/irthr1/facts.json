@@ -1,0 +1,16 @@
+{
+ "trial": "irthr1",
+ "kernel": "7.4.0-j414c-ir7638-71e8d760",
+ "probes": {
+  "irq": {
+   "completed": false,
+   "effect": false,
+   "error": "FileNotFoundError: [Errno 2] No such file or directory: '/sys/class/net/wlan0/carrier'",
+   "took_s": 0.0
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-eDP-1"
+ ]
+}

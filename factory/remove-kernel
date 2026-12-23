@@ -1,0 +1,35 @@
+#!/usr/bin/bash
+# factory/remove-kernel <name>...   remove installed J414c kernels that nothing boots any more: a
+#                                   replaced home, or the Dec 6 dock05 kit (one prompt)
+# --print prints the root script instead of running it.
+# --rehearse-root <dir> renders it against a fake root with stub commands (rehearse).
+#
+# Run from the home, as your user. It refuses the home itself, an installed trial (factory/cleanup
+# retires those) and any name that the menu, the marker, the selector, an EFI the menu starts or
+# the home acknowledgement still mentions. The home is verified before and after. Never reboots.
+set -euo pipefail
+shopt -u patsub_replacement 2>/dev/null || true   # "&" in rendered values stays literal
+export LC_ALL=C
+factory=$(cd "$(dirname "$0")" && pwd -P)
+print='' root='' names=()
+while (($#)); do
+    case $1 in
+        --print) print=1 ;;
+        --rehearse-root) root=$(realpath "$2"); shift ;;
+        -*) sed -n '2,9p' "$0" >&2; exit 2 ;;
+        *) names+=("$1") ;;
+    esac
+    shift
+done
+((${#names[@]})) || { sed -n '2,9p' "$0" >&2; exit 2; }
+[[ $EUID != 0 ]] || { echo 'run as your user' >&2; exit 2; }
+for n in "${names[@]}"; do [[ $n =~ ^[a-z][a-z0-9]{5}$ ]] || { echo "bad name $n" >&2; exit 2; }; done
+if [[ -n $root ]]; then stubs=(R="$root" SYSTEMCTL=true PACMAN="$factory/home/pacman-stub $root")
+else stubs=(R='' SYSTEMCTL=systemctl PACMAN=pacman); fi
+text=$(<"$factory/templates/remove-kernel.sh")
+for kv in "${stubs[@]}" NAMES="${names[*]}" SETTLED="$(<"$factory/templates/settled.sh")"; do text=${text//@${kv%%=*}@/${kv#*=}}; done
+[[ ! $text =~ @[A-Z_]+@ ]] || { echo "unrendered field: ${BASH_REMATCH[0]}" >&2; exit 1; }
+if [[ -n $print || -n $root ]]; then printf '%s\n' "$text"; exit 0; fi
+cmd=(/usr/bin/bash -c "$text")
+omarchy-shell -q omarchy.polkit expect "${cmd[*]}" "Remove J414c kernels that nothing boots any more: ${names[*]}"
+pkexec "${cmd[@]}"

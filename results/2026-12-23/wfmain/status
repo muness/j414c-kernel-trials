@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=wfmain
+kernel_release=7.4.0-j414c-rwmain-9f68cf94
+boot_id=9c5cb640-81d7-4ba4-ba23-9423ddda087c
+error_lines=22
+limit_s=300
+elapsed_s=121
+wall_s=123
+next=wf7652
+chain=armed

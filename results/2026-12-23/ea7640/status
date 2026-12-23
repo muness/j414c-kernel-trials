@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=ea7640
+kernel_release=7.4.0-j414c-ea7640-052a9b26
+boot_id=cffacd60-5e76-4e19-a007-62eb79035178
+error_lines=61
+limit_s=200
+elapsed_s=19
+wall_s=20
+next=cf7427
+chain=armed

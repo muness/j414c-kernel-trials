@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# accept-handoff <home>            test trials/<home>/home/handoff and write its acceptance.log
+# accept-handoff --check <home>    succeed when that log is complete; runs nothing
+#
+# Every home's hand-off is the same program with other constants: the home's name and its Stage 2's
+# size and sha256. When a hand-off that passed all 28 cases of test-handoff differs from this one in
+# those constants only (source, trial-return patch, RC command line and menu), nothing runs in the
+# emulator: the next plain restart is the test, and a hand-off that refuses its Stage 2 starts the
+# pinned RC. Only a changed program runs the 28 cases (about 5 minutes).
+set -euo pipefail
+export LC_ALL=C
+here=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$(dirname "$here")")
+check=''; [[ ${1-} != --check ]] || { check=1; shift; }
+home=${1:?usage: accept-handoff [--check] <home>}
+[[ $home =~ ^[a-z][a-z0-9]{5}$ && $# == 1 && $EUID != 0 ]]
+dir=$m2pm/trials/$home/home/handoff
+
+intact() { [[ -s $1/SHA256SUMS ]] && (cd "$1" && sha256sum --strict --status -c SHA256SUMS); }
+passes() { grep -c '^PASS' "$1/acceptance.log" 2>/dev/null || true; }
+# The program without its constants. Any other difference changes the digest.
+logic() { # logic <home> <handoff dir>
+    {
+        sed -E -e "s/j414c-$1\.bin/j414c-@HOME@.bin/g" -e "s/Restarting once into $1/Restarting once into @HOME@/" \
+            -e 's/(matches\(L"\\\\m1n1\\\\j414c-@HOME@\.bin",)[0-9]+,"[0-9a-f]{64}"/\1@SIZE@,"@SHA@"/' "$2/handoff.c"
+        sed -E -e 's/^(    comment: )[0-9.]+-j414c-[a-z][a-z0-9]{5}-[0-9a-f]{8};/\1@REL@;/' -e "s/$1/@HOME@/g" -e 's/(j414c-@HOME@-handoff\.efi#)[0-9a-f]{128}/\1@B2@/g' "$2/limine.conf"
+        cat "$2/trial-return.diff" "$2/rc-cmdline"
+    } | sha256sum | cut -d' ' -f1
+}
+reference() { # the name of a home whose hand-off passed all 28 cases and is the same program
+    local d n want
+    want=$(logic "$home" "$dir")
+    for d in "$m2pm"/trials/*/home/handoff; do
+        n=${d%/home/handoff}; n=${n##*/}
+        [[ $n != "$home" && $n =~ ^[a-z][a-z0-9]{5}$ && $(passes "$d") == 28 ]] || continue
+        intact "$d" && [[ $(logic "$n" "$d") == "$want" ]] && { echo "$n"; return 0; }
+    done
+    return 1
+}
+
+intact "$dir" || { echo "$home's hand-off does not match its manifest" >&2; exit 1; }
+if [[ -n $check ]]; then
+    [[ $(passes "$dir") != 28 ]] || exit 0
+    [[ $(head -1 "$dir/acceptance.log") == "SAME PROGRAM $(logic "$home" "$dir") as "* ]] && reference >/dev/null
+    exit
+fi
+tmp=$dir/../acceptance.tmp
+if ref=$(reference); then
+    echo "SAME PROGRAM $(logic "$home" "$dir") as $ref, which passed all 28 cases; no emulator run" >"$tmp"
+else
+    echo '== hand-off: the program changed; running all 28 cases in the emulator (about 5 minutes)' >&2
+    "$here/test-handoff" "$home" "$dir" >"$tmp"
+fi
+cat "$tmp" >&2
+mv "$tmp" "$dir/acceptance.log"
+"$0" --check "$home" || { echo 'the hand-off acceptance log is incomplete' >&2; exit 1; }

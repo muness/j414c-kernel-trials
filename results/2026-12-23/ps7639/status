@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=ps7639
+kernel_release=7.4.0-j414c-ps7639-a9aa1e91
+boot_id=76153991-15be-4c19-ac26-2705c3b0945c
+error_lines=31
+limit_s=200
+elapsed_s=7
+wall_s=9
+next=ir7638
+chain=armed

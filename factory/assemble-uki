@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# assemble-uki <trial>: build a kernel-owning trial's UKI privately in trials/<trial>/prep.
+# Generalizes ave5676/{assemble-uki,finalize-initrd,assemble-pe}. /, including /boot and the
+# ESP, is read-only in the build sandbox. Kernel inputs come only from trials/<trial>/{out,stage}.
+set -euo pipefail
+umask 077
+factory=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$factory"); base=$(dirname "$m2pm")
+trial=${1:?usage: assemble-uki <trial>}
+[[ $# == 1 && $trial =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 ]]
+root=$m2pm/trials/$trial
+[[ $(<"$root/kernel") == "$trial" ]] || { echo "$trial does not own a kernel" >&2; exit 1; }
+ref=$factory/seed/ref
+# Optional trials/<trial>/cmdline replaces the reference command line (qualify.py checks it).
+cmdline=$ref/cmdline
+[[ ! -e $root/cmdline ]] || cmdline=$root/cmdline
+rel=$(<"$root/release")
+efi=j414c-$trial.efi
+prep=$root/prep
+uki=$prep/uki
+inputs=$prep/assembly-inputs
+image=$root/out/Image
+ml=$root/stage/usr/lib/modules/$rel
+[[ -s $ml/modules.dep && -s $image ]]
+[[ ! -e $uki && ! -e $inputs ]]
+(cd "$ref" && sha256sum -c SHA256SUMS)
+cmp "$ml/vmlinuz" "$image"
+# Installed module files must be readable after transfer; the build stages them 755/644.
+[[ -z $(find "$ml" \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \) -print -quit) ]] || { echo "unexpected modes in $ml" >&2; exit 1; }
+mkdir -m 700 "$uki" "$inputs"
+# Bind only the new, complete module tree at the kernel search path; match the verified cmdline bytes.
+bwrap --die-with-parent --unshare-user --uid 0 --gid 0 --unshare-net --ro-bind / / \
+    --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp --tmpfs /usr/lib/modules \
+    --ro-bind "$factory/conf.d" /etc/mkinitcpio.conf.d --ro-bind "$ml" "/usr/lib/modules/$rel" --bind "$uki" "$uki" \
+    --setenv HOME /tmp --setenv PATH /usr/bin --chdir "$uki" \
+    /usr/bin/fakeroot -- /usr/bin/mkinitcpio --nopost --no-ukify -k "$rel" \
+    --kernelimage "/usr/lib/modules/$rel/vmlinuz" --cmdline "$cmdline" \
+    -g "$uki/initrd.img" -U "$uki/$efi" >"$uki/build.log" 2>&1
+
+# Keep the qualified unlock userspace; take only the module records from the fresh image.
+mv "$uki/initrd.img" "$inputs/mkinitcpio.img"
+mv "$uki/$efi" "$inputs/mkinitcpio.efi"
+"$factory/retain-initrd.py" "$trial" build "$uki/initrd.img"
+
+# Assemble all five UKI sections in one objcopy invocation, as mkinitcpio does.
+work=$(mktemp -d "$prep/.assemble.XXXXXXXX"); trap 'rm -rf -- "$work"' EXIT
+src=$inputs/mkinitcpio.efi
+stub=/usr/lib/systemd/boot/efi/linuxaa64.efi.stub
+sections=$(objdump -h "$src")
+args=(); dumps=()
+for s in uname osrel cmdline linux initrd; do
+    addr=$(awk -v s=".$s" '$2==s{print $4}' <<<"$sections"); [[ $addr =~ ^[0-9a-f]{16}$ ]]
+    case $s in
+        linux) f=$image ;;
+        initrd) f=$uki/initrd.img ;;
+        *) f=$work/$s; dumps+=(--dump-section ".$s=$f") ;;
+    esac
+    args+=(--add-section ".$s=$f" --change-section-vma ".$s=0x$addr")
+done
+objcopy "${dumps[@]}" "$src" "$work/discard.efi"
+objcopy -p "${args[@]}" "$stub" "$uki/$efi"
+objdump -h "$uki/$efi" >"$uki/sections"
+lsinitcpio "$uki/initrd.img" >"$uki/initrd-files"

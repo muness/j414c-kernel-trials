@@ -1,0 +1,45 @@
+{
+ "trial": "ir7638",
+ "kernel": "7.4.0-j414c-ir7638-71e8d760",
+ "probes": {
+  "irq": {
+   "completed": true,
+   "effect": true,
+   "38 285408000.mailbox-recv": {
+    "before": "",
+    "asked": "0-3",
+    "effective": "0-3"
+   },
+   "39 28ec08000.mbox-recv": {
+    "before": "0-11",
+    "asked": "0-3",
+    "effective": "0-3"
+   },
+   "40 28ec08000.mbox-send": {
+    "before": "",
+    "asked": "0-3",
+    "effective": "0-3"
+   },
+   "41 2a2408000.mbox-recv": {
+    "before": "0-11",
+    "asked": "0-3",
+    "effective": "0-3"
+   },
+   "42 2a2408000.mbox-send": {
+    "before": "",
+    "asked": "0-3",
+    "effective": "0-3"
+   },
+   "43 2a6408000.mbox-recv": {
+    "before": "0-11",
+    "asked": "0-3",
+    "effective": "0-3"
+   },
+   "took_s": 0.0
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-eDP-1"
+ ]
+}

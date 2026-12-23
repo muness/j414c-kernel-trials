@@ -1,0 +1,14 @@
+{
+  "name": "lddia2",
+  "sha256": "0fc0b9aee05b22d3531e6fbcccfe8cdd8e055d92e39ce1e09a9c77dc4c6bd81e",
+  "size": 4292608,
+  "base": "d2f83a3edd796459e643e221b46ba7cc47d1fc73",
+  "smp_blob": "689abe157344c78c26edfb76d69bc3b2cc0d87e0",
+  "staged_paths": "rust/src/chainload.rs src/iodev.c src/utils.c ",
+  "build_tag": "1.0.0b23-gd2f83a3e-dirty",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "build_cfg": "qualified plus PACK_LOGS",
+  "note": "Aura main at d2f83a3e (1.0.0b23) plus a TEST change: before any reset, Stage 2 writes its console to headless/aura.log on the ESP and turns its own spent trial marker into an armed one for pmave3. Diagnostic only, never upstream"
+}

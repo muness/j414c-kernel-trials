@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=wfidl2
+kernel_release=7.4.0-j414c-wf7352-be2e7994
+boot_id=3e06c472-c984-46b1-abc2-d457384c620d
+error_lines=171
+limit_s=300
+elapsed_s=69
+wall_s=71
+next=-
+chain=none

@@ -1,0 +1,35 @@
+{
+ "trial": "bt7648",
+ "kernel": "7.4.0-j414c-bt7648-86d6a0b7",
+ "probes": {
+  "bt_off": {
+   "completed": true,
+   "effect": true,
+   "ready": true,
+   "on": 10,
+   "off": 10,
+   "d3hot": 10,
+   "while_off": {
+    "power_state": "D3hot",
+    "runtime_status": "suspended",
+    "control": "auto",
+    "suspended_ms": 555
+   },
+   "on_after": true,
+   "while_on": {
+    "power_state": "D0",
+    "runtime_status": "active",
+    "control": "auto",
+    "suspended_ms": 559
+   },
+   "devices_seen": 7,
+   "took_s": 32.5
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

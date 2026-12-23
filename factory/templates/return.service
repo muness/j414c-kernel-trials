@@ -1,0 +1,14 @@
+[Unit]
+Description=Return the consumed @TRIAL@ trial selector to the home
+RequiresMountsFor=/boot /boot/efi @STATE@ @LIB@
+ConditionPathExists=@STATE@/pending
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=@LIB@/marker restore
+TimeoutStartSec=30
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

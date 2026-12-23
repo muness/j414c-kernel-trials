@@ -1,0 +1,680 @@
+#!/usr/bin/bash
+# shellcheck disable=SC2016 # test bodies are written verbatim into the fake test scripts
+# rehearse <trial>            single-trial cases, ~75 s
+# rehearse <t1> <t2> <t3>     the single-trial cases on t1, then a three-trial queue, ~40 s more
+# rehearse --promote <home> <trial>   promotion of <home> (prepared, kernel-owning), its replacement by
+#                                    <trial> and the removal of the replaced home, ~1 min
+#
+# Runs the generated boot-time files (marker, run, alarm), rendered with ROOT pointing at a fake
+# root in /tmp, an injected reboot command and PARTCHECK=False (the fake root has no mounts), against
+# the prepared bundles. A fake boot does what aura and systemd would: spend an armed marker and boot
+# what it names, else dock05; run every return service whose pending exists; start every alarm and
+# test whose `run --check` accepts the boot; at "shutdown", kill what is left of the boot.
+# The fake ESP holds the real boot.bin and dock05 Stage 2 bytes and /boot/j414c-dock05.efi links to
+# the real UKI, so the marker helper's pinned digest checks run unmodified.
+#   A  hanging test: killed at the trial's limit, logs and status saved, the wrapper itself
+#      requests the reboot (no waiting for the alarm)
+#   A2 hung wrapper: the alarm requests the reboot at limit + 20 s, then forces it after GRACE
+#   B  boot of another Stage 2 with the same kernel release: alarm and test skip, consuming nothing
+#   C  passing test
+#   D  error filter on fixed dmesg -x lines
+#   Q  queue t1 -> t2 -> t3: t1 passes -> t2 armed; t2 hangs -> killed at its limit, logs saved,
+#      t3 armed; t3 passes -> dock05 armed for its reboot, next boot is dock05, directly; the chain step cannot be
+#      replayed (no loop)
+#   K  queue t2 -> t3, wrapper killed during the test: marker stays ready for dock05, t3 not armed,
+#      next boot is dock05
+#   R  queue t3 armed, its kernel never reaches userspace: the RC fallback boot's return service
+#      restores ready for dock05
+#   M  queue t1 -> t2 without the factory's linux-modules-cleanup drop-in: kernel-modules-hook's
+#      cleanup removes t2's module tree on t1's boot and the chain step refuses (the first hardware
+#      queue's failure); every other case runs with the drop-in, which keeps the trees until the
+#      last trial has run, on trial, dock05 and RC boots alike
+# Every fake boot runs a model of linux-modules-cleanup.service (move every /usr/lib/modules tree
+# that is not the running release to .old) under the ConditionPathExistsGlob of the installed
+# drop-in, read from the drop-in file itself.
+#   L  per-trial command line (trials/<t>/cmdline): the rd.luks.*-only rule on fixed examples, the
+#      .cmdline section formula against the reference digest, and for every bundled trial the
+#      UKI's .cmdline and receipt digest (the reference's bytes for trials without the file)
+#   T  stay mode, result=pass and result=fail: the wrapper stays, no process of the alarm survives
+#      it, and no reboot is requested even after the alarm's deadline has passed
+#   S  (three trials) a queue armed from a finished trial's boot: t1 runs, the operator stops its
+#      test (no status), and from that same boot t2 is armed (settled_boot accepts the boot only
+#      once t1's test and alarm units are inactive), cancelled, armed again and booted; t1's
+#      state is not touched. Arming is refused while t1 has not returned or not started its test.
+# Test limit and alarm run on CLOCK_MONOTONIC (monotimer, compiled here for bundles prepared
+# before it existed).
+# Real /var/lib, /boot and the ESP are never touched; dmesg and journalctl read the host's logs.
+set -euo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+factory=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$factory"); base=$(dirname "$m2pm")
+promote_mode=''
+if [[ ${1-} == --promote ]]; then promote_mode=1; shift; (($# == 2)) || { echo 'usage: rehearse --promote <home trial> <trial>' >&2; exit 2; }; fi
+(($# == 1 || $# == 3)) || [[ -n $promote_mode ]] || { sed -n '3,5p' "$0" >&2; exit 2; }
+for t in "$@"; do
+    [[ $t =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 ]]
+    (cd "$m2pm/trials/$t/bundle" && sha256sum --strict --status -c SHA256SUMS)
+done
+work=$(mktemp -d /tmp/rehearse.XXXXXX)
+echo "rehearsal root: $work"
+cc -O2 -Wall -Werror -o "$work/monotimer" "$factory/monotimer.c"
+READY=$'ready\nm1n1/j414c-dock05.bin\n'
+# What a finished trial leaves for the reboot it requests itself (marker home): the home armed.
+HOME_ARMED=$'armed\nm1n1/j414c-dock05.bin\n'
+DOCK=7.3.0-j414c-dock05-5b79c388
+fail() { echo "REHEARSAL FAILED: $*"; exit 1; }
+
+newroot() { # newroot <dir>: an empty machine with dock05 as home, as installed on Dec 6, marker ready
+    R=$1
+    mkdir -p "$R/boot/efi/m1n1" "$R/boot/efi/EFI/J414c" "$R/boot/efi/boot/limine" "$R/var/lib/j414c-default-dock05" \
+        "$R/usr/local/lib" "$R/usr/local/libexec" "$R/usr/lib/modules/7.3.0-j414c-dock05-5b79c388" "$R/etc/systemd/system" \
+        "$R/proc/sys/kernel/random" "$R/proc/device-tree/chosen" "$R/sys/kernel" "$R/sys/module/appledrm/notes"
+    cp "$base/desktop-loader/j414c-selector.bin" "$R/boot/efi/m1n1/boot.bin"
+    cp "$base/stock-boot.0MNNMq/m1n1/boot.bin" "$R/boot/efi/m1n1/j414c-stock.bin"
+    cp "$factory/seed/j414c-dock05.bin" "$R/boot/efi/m1n1/j414c-dock05.bin"
+    cp "$base/dock05-default/bundle/j414c-dock05-ack.service" "$base/dock05-default/bundle/j414c-dock05-ack.timer" "$R/etc/systemd/system/"
+    cp "$base/dock05-default/efi/j414c-dock05-handoff.efi" "$R/boot/efi/EFI/J414c/"
+    cp "$base/boot-menu/j414c-rc.efi" "$R/boot/efi/EFI/J414c/j414c-rc.efi"
+    cp "$base/dock05-default/bundle/new-limine.conf" "$R/boot/efi/boot/limine/limine.conf"
+    cp "$base/dock05-default/bundle/new-limine.conf" "$R/var/lib/j414c-default-dock05/new-limine.conf"
+    # dock05's "deploy verify", reduced to what a fake root can show: its menu and a ready marker.
+    printf '#!/usr/bin/bash\nR=%q\ncmp -s "$R/var/lib/j414c-default-dock05/new-limine.conf" "$R/boot/efi/boot/limine/limine.conf" && printf "ready\\nm1n1/j414c-dock05.bin\\n" | cmp -s - "$R/boot/efi/aura-try" && [[ -z $(ls "$R"/etc/systemd/system/j414c-dock05-ack.*.d 2>/dev/null) ]] && echo "dock05 verified (fake root)"\n' "$R" >"$R/var/lib/j414c-default-dock05/deploy"
+    chmod 755 "$R/var/lib/j414c-default-dock05/deploy"
+    printf 'def boot_identity(): pass\ndef installed(): pass\n' >"$R/usr/local/libexec/j414c-dock05-ack"
+    echo "$R/usr/lib/modules/7.3.0-j414c-dock05-5b79c388 j414c-dock05-retention" >"$R/pacman-owners"
+    cp --reflink=auto "$factory/seed/ref/j414c-dock05.efi" "$R/boot/"
+    printf '%s' "$READY" >"$R/boot/efi/aura-try"
+    ln -s /proc/uptime "$R/proc/uptime"
+    identity dock05
+}
+identity() { # identity <dock05|rc|trial>: what the kernel and the Stage 2 expose on this boot
+    local t=$1 b i c=$R/proc/device-tree/chosen
+    cat /proc/sys/kernel/random/uuid >"$R/proc/sys/kernel/random/boot_id"
+    rm -rf "$c"; mkdir -p "$c/aurora,boot-security"
+    case $t in
+        dock05) echo "$DOCK" >"$R/proc/sys/kernel/osrelease"; printf 'm1n1/j414c-dock05.bin\0' >"$c/aurora,trial" ;;
+        rc) echo 7.3.0-7-1-ARCH >"$R/proc/sys/kernel/osrelease" ;;
+        *)
+            b=$m2pm/trials/$t/bundle/lib
+            jq -r .kernel_release "$b/receipt.json" >"$R/proc/sys/kernel/osrelease"
+            printf 'm1n1/j414c-%s.bin\0' "$t" >"$c/aurora,trial"
+            printf '13.5\0' >"$c/asahi,os-fw-version"
+            cp "$b/uki.prop" "$c/aurora,j414c-uki-sha256"
+            for i in 0 1 2; do
+                mkdir "$c/aurora,boot-security/measurement@$i"
+                cp "$b/measurement-$i" "$c/aurora,boot-security/measurement@$i/sha256"
+                printf 'component-%s\0' "$i" >"$c/aurora,boot-security/measurement@$i/component"
+            done
+            cp "$b/kernel.notes" "$R/sys/kernel/notes"
+            cp "$b/appledrm.notes" "$R/sys/module/appledrm/notes/.note.gnu.build-id" ;;
+    esac
+}
+install_trial() { # install_trial <t> <test body> <mode: single|first|queued> [<queue> <pos> <next>] [LIMIT=..]
+    # What deploy installs, into the fake root.
+    local t=$1 body=$2 mode=$3 b rel lib st f
+    shift 3
+    local queue=${1-} pos=${2-} next=${3--}
+    b=$m2pm/trials/$t/bundle
+    rel=$(jq -r .kernel_release "$b/lib/receipt.json")
+    lib=$R/usr/local/lib/j414c-$t st=$R/var/lib/j414c-$t
+    "$factory/render.py" "$t" "$rel" "$lib" ROOT="$R" PARTCHECK=False GRACE="$GRACE" LIMIT="${LIMIT:-$(sed -n 's/^limit=//p' "$b/lib/run")}" \
+        STAY="${STAY:-0}" ALARMSTOP=true \
+        REBOOT="touch $R/reboot-requested" FORCE="touch $R/reboot-forced"
+    for f in "$b"/lib/*; do [[ -e $lib/${f##*/} ]] || cp "$f" "$lib/"; done
+    [[ -e $lib/monotimer ]] || cp "$work/monotimer" "$lib/"
+    for f in monotimer mcc-dump slc-chase pstate-watch; do [[ ! -e $lib/$f ]] || chmod 755 "$lib/$f"; done   # as deploy does
+    printf '#!/usr/bin/bash\n%s\n' "$body" >"$lib/test"; chmod 755 "$lib/test"
+    mkdir -p "$st"
+    (cd "$lib/.." && for f in "j414c-$t"/*; do sha256sum "$f"; done | sed "s#  j414c-$t/#  lib/#") >"$st/bundle.sha256"
+    touch "$st/run-once" "$st/alarm-once"
+    if [[ $mode != single ]]; then echo "$queue $pos" >"$st/queue"; [[ $next == - ]] || echo "$next" >"$st/next"; fi
+    ln -sfn "$b/j414c-$t.efi" "$R/boot/j414c-$t.efi"
+    [[ -n ${NO_KEEP-} ]] || install -D -m644 "$factory/templates/modules-keep.conf" "$R/etc/systemd/system/linux-modules-cleanup.service.d/50-j414c-trials.conf"
+    if [[ ! -d $R/usr/lib/modules/$rel ]]; then
+        mapfile -t files < <(sed "s#^.*  \./#$rel/#" "$b/lib/runtime.sha256")
+        tar -C "$R/usr/lib/modules" -xf "$b/modules.tar" "${files[@]}"
+    fi
+    if [[ $mode == queued ]]; then cp "$b/j414c-$t.bin" "$st/stage2.bin"; else cp "$b/j414c-$t.bin" "$R/boot/efi/m1n1/j414c-$t.bin"; fi
+}
+modules_cleanup() { # what linux-modules-cleanup.service does at basic.target
+    local keep=$R/etc/systemd/system/linux-modules-cleanup.service.d/50-j414c-trials.conf glob running d
+    if [[ -e $keep ]]; then
+        glob=$(sed -n 's/^ConditionPathExistsGlob=!//p' "$keep")
+        [[ -n $glob ]] && compgen -G "$R$glob" >/dev/null && return 0
+    fi
+    read -r running <"$R/proc/sys/kernel/osrelease"
+    mkdir -p "$R/usr/lib/modules/.old"
+    for d in "$R"/usr/lib/modules/[0-9]*; do
+        [[ -d $d && ${d##*/} != "$running" ]] || continue
+        "$factory/home/pacman-stub" "$R" -Qqo "$d" >/dev/null && continue   # package-owned (retention)
+        rm -rf "$R/usr/lib/modules/.old/${d##*/}"; mv "$d" "$R/usr/lib/modules/.old/"
+        echo "linux-modules-cleanup: moved ${d##*/} to .old"
+    done
+}
+# trees: module trees nothing keeps but the cleanup's condition (not package-owned)
+trees() { local d; for d in "$R"/usr/lib/modules/[0-9]*; do [[ -d $d ]] && ! "$factory/home/pacman-stub" "$R" -Qqo "$d" >/dev/null && echo "${d##*/}"; done; }
+# arm <trial>: on the home (dock05, or the promoted one), as deploy does last
+arm() {
+    local h=dock05
+    [[ -e $R/var/lib/j414c-home/home.json ]] && h=$(jq -r .name "$R/var/lib/j414c-home/home.json")
+    identity "$h"; "$R/usr/local/lib/j414c-$1/marker" arm >/dev/null
+}
+installed() { local l; for l in "$R"/usr/local/lib/j414c-*; do echo "${l##*/j414c-}"; done; }
+marker_is() { printf "%s" "$1" | cmp -s - "$R/boot/efi/aura-try"; }
+marker_armed() { printf 'armed\nm1n1/j414c-%s.bin\n' "$1" | cmp -s - "$R/boot/efi/aura-try"; }
+marker_spent() { printf 'spent\nm1n1/j414c-%s.bin\n' "$1" | cmp -s - "$R/boot/efi/aura-try"; }
+# boot [kill-after-test-start]: one fake boot; sets BOOTED to what booted.
+# handoff: what the pinned menu's default entry (a home hand-off EFI) does on a plain start, as
+# dock05-default/efi/handoff.c does it: ready(its home) and its pinned Stage 2 -> armed(home),
+# reset, and aura spends it; anything else -> the pinned RC. Sets BOOTED (the home, or rc).
+# A home hand-off built with handoff-trial-return.patch (its handoff.c has trial_spent) also arms
+# the home over a trial's spent marker; dock05's does not.
+handoff() {
+    local menu=$R/boot/efi/boot/limine/limine.conf name pin m src
+    name=$(sed -n 's@^    path: boot():/EFI/J414c/j414c-\([a-z0-9]*\)-handoff.efi#.*@\1@p' "$menu" | head -1)
+    if [[ $name == dock05 ]]; then pin=f90fe9c75d9db0399a8e42dbfd01394b9f7ec673b131485baadf4bc77dfeb511
+    else src=$m2pm/trials/$name/home/handoff/handoff.c; pin=$(sed -n 's/.*j414c-'"$name"'.bin",[0-9]*,"\([0-9a-f]\{64\}\)").*/\1/p' "$src"); fi
+    m=$(cat "$R/boot/efi/aura-try"; echo x); m=${m%x}
+    if [[ $m == "ready"$'\n'"m1n1/j414c-$name.bin"$'\n' && $(sha256sum <"$R/boot/efi/m1n1/j414c-$name.bin" | cut -d' ' -f1) == "$pin" ]]; then
+        printf 'spent' | dd of="$R/boot/efi/aura-try" conv=notrunc status=none   # armed, reset, spent by aura
+        BOOTED=$name
+    elif [[ -n ${src-} && $m == "spent"$'\n'm1n1/j414c-[a-z][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9].bin$'\n' && $m != "spent"$'\n'"m1n1/j414c-$name.bin"$'\n' &&
+            $(sha256sum <"$R/boot/efi/m1n1/j414c-$name.bin" | cut -d' ' -f1) == "$pin" ]] && grep -q 'trial_spent()' "$src"; then
+        printf 'spent\nm1n1/j414c-%s.bin\n' "$name" | dd of="$R/boot/efi/aura-try" conv=notrunc status=none   # armed(home), reset, spent by aura
+        BOOTED=$name
+    else
+        [[ $m != "armed"$'\n'"m1n1/j414c-$name.bin"$'\n' ]] || printf 'spent' | dd of="$R/boot/efi/aura-try" conv=notrunc status=none
+        BOOTED=rc
+    fi
+}
+# home_ack: the home acknowledgement on a home boot (healthy desktop assumed): spent -> ready. With a
+# promoted home recorded, dock05's acknowledgement is idle (its drop-in condition).
+home_ack() {
+    local h=dock05
+    [[ -e $R/var/lib/j414c-home/home.json ]] && h=$(jq -r .name "$R/var/lib/j414c-home/home.json")
+    [[ $BOOTED == "$h" ]] || return 0
+    if marker_spent "$h"; then printf 'ready' | dd of="$R/boot/efi/aura-try" conv=notrunc status=none; fi
+}
+boot() {
+    local m t pids=() wrapper=
+    m=$(cat "$R/boot/efi/aura-try"; echo x); m=${m%x}
+    rm -f "$R/reboot-requested" "$R/reboot-forced"
+    if [[ $m == armed$'\n'm1n1/j414c-??????.bin$'\n' ]]; then
+        printf 'spent' | dd of="$R/boot/efi/aura-try" conv=notrunc status=none
+        BOOTED=${m#armed$'\n'm1n1/j414c-}; BOOTED=${BOOTED%.bin$'\n'}
+    else
+        handoff
+    fi
+    identity "$BOOTED"
+    [[ -n ${NEVER_USERSPACE-} ]] && return 0
+    modules_cleanup
+    for t in $(installed); do
+        [[ -e $R/var/lib/j414c-$t/pending ]] && "$R/usr/local/lib/j414c-$t/marker" restore >/dev/null
+    done
+    for t in $(installed); do
+        if [[ -e $R/var/lib/j414c-$t/alarm-once ]] && "$R/usr/local/lib/j414c-$t/run" --check; then
+            setsid "$R/usr/local/lib/j414c-$t/alarm" >>"$R/alarm-$t.out" 2>&1 & pids+=($!); disown "$!"
+        fi
+    done
+    for t in $(installed); do
+        if [[ -e $R/var/lib/j414c-$t/run-once ]] && "$R/usr/local/lib/j414c-$t/run" --check; then
+            setsid "$R/usr/local/lib/j414c-$t/run" & wrapper=$!; pids+=($!)
+            if [[ -n ${1-} ]]; then
+                until grep -q ' test-start' "$R/var/lib/j414c-$t/breadcrumbs" 2>/dev/null; do sleep 0.1; done
+                sleep 1; pkill -KILL -s "$wrapper"
+                echo "killed the $t wrapper during its test"
+            fi
+            wait "$wrapper" || true
+        fi
+    done
+    home_ack
+    # Shutdown: the final kill of everything this boot left running. A stay boot does not shut
+    # down: BOOT_SESSIONS keeps the sessions so the caller can check that nothing is left.
+    BOOT_SESSIONS=("${pids[@]}")
+    [[ -n ${STAYING-} ]] && return 0
+    for p in "${pids[@]}"; do pkill -KILL -s "$p" 2>/dev/null || true; done
+}
+# The breadcrumb words in order; alarm-armed races booted (two units), so it is checked apart.
+crumbs() {
+    grep -q ' alarm-armed ' "$R/var/lib/j414c-$1/breadcrumbs" || echo -n 'NO-ALARM '
+    cut -d' ' -f3 "$R/var/lib/j414c-$1/breadcrumbs" | grep -vx alarm-armed | paste -sd' '
+}
+
+
+# ---------------------------------------------------------------------------------------------
+# --promote: factory/promote and factory/remove-kernel, rendered against the fake root
+# (--rehearse-root), with the real promotion bundle (hand-off, menu, acknowledgement, retention
+# package, verify). The fake root starts as the laptop was on Dec 6, with the dock05 kit as home.
+# The hand-off EFI itself is exercised in TCG by factory/home/test-handoff; here handoff() models it.
+#   P1 promote from the home trial's settled stay boot: retention package, home Stage 2 and
+#      hand-off placed, the trial's units gone and its results archived, home acknowledgement
+#      installed, dock05's idle, menu then marker switched, home record written, home verify
+#      passes. Refused first while the marker is not ready for dock05.
+#   P2 plain reboot: the home hand-off arms the home, it boots, its acknowledgement marks it ready
+#   P3 a queue of one trial from the home: the trial runs and returns to the home, the next plain
+#      reboot boots the home
+#   P4 cleanup lists the home's leftover receipt and skips it ("it is the recorded home")
+#   P5 (second root) promote, the home's kernel never reaches userspace: the next start goes to
+#      the RC
+#   P5b (own root) a trial armed from the home never reaches userspace: the next start is the
+#      home (the hand-off arms it over the trial's spent marker), the trial's return service
+#      records the return there and reclaims its Stage 2, the home's acknowledgement makes the
+#      marker ready; a home that then fails is still followed by the RC
+#   P6 (third root, when <trial> owns a kernel) <trial> replaces the recorded home from its own
+#      settled stay boot, in one root script: the old home keeps its files, the menu, marker,
+#      record and acknowledgement are <trial>'s, the next plain reboot boots <trial>
+#   P7 (same root) remove-kernel refuses the home, then removes the replaced home and the dock05
+#      kit: their UKIs, Stage 2s, hand-off, module trees, retention packages and dock05's
+#      acknowledgement are gone, the home verifies, the next plain reboot boots <trial>
+run_promote() {
+    local home=$1 t=$2 b rel
+    b=$m2pm/trials/$home/bundle; rel=$(jq -r .kernel_release "$b/lib/receipt.json")
+    # shellcheck source=SCRIPTDIR/templates/settled.sh
+    source "$factory/templates/settled.sh"
+    # shellcheck disable=SC2329 # exported for settled_boot in the promote scripts
+    systemctl() { [[ $1 == show ]] && echo inactive; return 0; }   # settled_boot asks for unit states
+    export -f systemctl
+    stay_trial() { # stay_trial <trial>: installed by deploy from its real bundle, run, staying
+        local n=$1 tb=$m2pm/trials/$1/bundle
+        GRACE=600 LIMIT=3 STAY=1 install_trial "$n" 'echo ok' single
+        tar -C "$R/usr/lib/modules" -xf "$tb/modules.tar"
+        rm "$R/boot/j414c-$n.efi"; cp --reflink=auto "$tb/j414c-$n.efi" "$R/boot/"   # a file, as deploy installs it
+        arm "$n"; STAYING=1 boot
+        for sid in "${BOOT_SESSIONS[@]}"; do pkill -KILL -s "$sid" 2>/dev/null || true; done
+        { [[ $BOOTED == "$n" ]] && grep -q 'staying' "$R/var/lib/j414c-$n/breadcrumbs"; } || fail "$n did not stay"
+        # What deploy installed in production: the bundle's own helpers and units.
+        rm -rf "$R/usr/local/lib/j414c-$n"; mkdir "$R/usr/local/lib/j414c-$n"
+        cp "$tb"/lib/* "$R/usr/local/lib/j414c-$n/"; cp "$tb"/lib/j414c-"$n"-*.service "$R/etc/systemd/system/"
+    }
+    setup_home() { # the home trial installed by deploy, run, staying; the dock05 kit is the home
+        newroot "$1"
+        stay_trial "$home"
+    }
+    promote_now() { "$factory/promote" --rehearse-root "$R" --print "$@" >"$R/promote.sh" && bash "$R/promote.sh"; }
+    home_menu=$m2pm/trials/$home/home/handoff/limine.conf
+
+    echo "== P1: promote $home"
+    setup_home "$work/P"
+    printf 'spent' | dd of="$R/boot/efi/aura-try" conv=notrunc status=none
+    promote_now "$home" >"$R/p0.log" 2>&1 && fail 'promoted with the marker not ready for dock05'
+    grep -q 'not ready for dock05\|dock05 verified\|STOP' "$R/p0.log" || { cat "$R/p0.log"; fail 'P1 refusal reason'; }
+    printf 'ready' | dd of="$R/boot/efi/aura-try" conv=notrunc status=none
+    promote_now "$home" >"$R/p1.log" 2>&1 || { cat "$R/p1.log"; fail 'promote failed'; }
+    grep -E '^==|removed|placed|acknowledgement:|marker:|menu:|home record|Verified home' "$R/p1.log"
+    cmp -s "$home_menu" "$R/boot/efi/boot/limine/limine.conf" || fail 'menu not switched'
+    marker_is $'ready\nm1n1/j414c-'"$home"$'.bin\n' || fail 'marker not ready for the home'
+    [[ $(jq -r .name "$R/var/lib/j414c-home/home.json") == "$home" ]] || fail 'home record'
+    { [[ -e $R/boot/efi/m1n1/j414c-$home.bin && -e $R/boot/efi/EFI/J414c/j414c-$home-handoff.efi ]]; } || fail 'home Stage 2 or hand-off missing'
+    { [[ ! -e $R/etc/systemd/system/j414c-$home-test.service && ! -e $R/var/lib/j414c-$home && ! -e $R/usr/local/lib/j414c-$home ]]; } || fail 'the home is still a trial'
+    ls "$R"/trialdir/results/*/breadcrumbs >/dev/null || fail 'home trial results not archived'
+    { [[ -e $R/etc/systemd/system/j414c-dock05-ack.timer.d/50-j414c-home.conf && -e $R/usr/local/libexec/j414c-home-ack ]]; } || fail 'acknowledgements'
+    [[ $("$factory/home/pacman-stub" "$R" -Qqo "$R/usr/lib/modules/$rel") == "j414c-$home-retention" ]] || fail 'retention'
+    { [[ -e $R/boot/j414c-$home.efi && -d $R/usr/lib/modules/$rel ]]; } || fail 'home UKI or modules gone'
+
+    echo "== P2: plain reboot"
+    boot
+    { [[ $BOOTED == "$home" ]] && marker_is $'ready\nm1n1/j414c-'"$home"$'.bin\n'; } || fail "P2: booted $BOOTED"
+    [[ $(SETTLED_ROOT=$R settled_boot) == home ]] || fail 'P2: not settled as the home'
+    echo "P2: the $home hand-off armed $home, it booted, its acknowledgement marked it ready"
+
+    echo "== P3: queue $t from the home"
+    GRACE=600 LIMIT=3 install_trial "$t" 'echo ok >facts.tsv' single
+    arm "$t"
+    marker_armed "$t" || fail "P3: $t not armed from the home"
+    boot
+    { [[ $BOOTED == "$t" ]] && grep -qx 'result=pass' "$R/var/lib/j414c-$t/status" &&
+      { grep -q "returned-to-home home=$home" "$R/var/lib/j414c-$t/breadcrumbs" && grep -q "home-armed home=$home" "$R/var/lib/j414c-$t/breadcrumbs" && marker_armed "$home"; }; } || fail "P3: $t run"
+    boot
+    [[ $BOOTED == "$home" ]] || fail "P3: after $t booted $BOOTED"
+    echo "P3: $t ran from the home and armed $home for its own reboot; the next start booted $home directly"
+
+    echo "== P4: cleanup leaves the home alone"
+    mkdir -p "$R/usr/local/lib/j414c-$home"; cp "$b/lib/receipt.json" "$R/usr/local/lib/j414c-$home/"
+    CLEANUP_ROOT=$R "$factory/cleanup" --steps >"$R/cleanup.steps" 2>"$R/cleanup.err" || true
+    { grep -q "Skipping $home: it is the recorded home" "$R/cleanup.err" && ! grep -q "retire $home" "$R/cleanup.steps"; } || { cat "$R/cleanup.err"; fail 'P4'; }
+    rm -rf "$R/usr/local/lib/j414c-$home"
+    echo "P4: cleanup skips $home (the recorded home)"
+
+    echo "== P5: promote, the home never reaches userspace"
+    setup_home "$work/P5"
+    promote_now "$home" >"$R/p1.log" 2>&1 || { cat "$R/p1.log"; fail 'P5 promote failed'; }
+    NEVER_USERSPACE=1 boot
+    { [[ $BOOTED == "$home" ]] && marker_spent "$home"; } || fail 'P5: aura did not spend the home marker'
+    boot
+    [[ $BOOTED == rc ]] || fail "P5: a failed home boot was followed by $BOOTED, not the RC"
+    echo "P5: unacknowledged home -> RC on the next start"
+
+    echo "== P5b: a trial armed from the home never reaches userspace"
+    setup_home "$work/P5b"
+    promote_now "$home" >"$R/p1.log" 2>&1 || { cat "$R/p1.log"; fail 'P5b promote failed'; }
+    boot
+    [[ $BOOTED == "$home" ]] || fail "P5b: booted $BOOTED"
+    GRACE=600 LIMIT=3 install_trial "$t" 'echo ok >facts.tsv' single
+    arm "$t"
+    NEVER_USERSPACE=1 boot
+    { [[ $BOOTED == "$t" ]] && marker_spent "$t"; } || fail 'P5b: aura did not spend the trial marker'
+    boot
+    [[ $BOOTED == "$home" ]] || fail "P5b: a failed trial was followed by $BOOTED, not the home"
+    marker_is $'ready\nm1n1/j414c-'"$home"$'.bin\n' || fail 'P5b: the marker is not ready for the home'
+    { [[ -e $R/var/lib/j414c-$t/consumed && ! -e $R/var/lib/j414c-$t/pending && ! -e $R/boot/efi/m1n1/j414c-$t.bin && -e $R/var/lib/j414c-$t/run-once ]]; } || fail 'P5b: the trial was not returned on the home boot'
+    grep -q "returned-to-home home=$home release=$rel from=handoff" "$R/var/lib/j414c-$t/breadcrumbs" || fail 'P5b: breadcrumb'
+    [[ $(SETTLED_ROOT=$R settled_boot) == home ]] || fail 'P5b: not settled as the home'
+    boot
+    [[ $BOOTED == "$home" ]] || fail "P5b: the next plain start booted $BOOTED"
+    NEVER_USERSPACE=1 boot
+    { [[ $BOOTED == "$home" ]] && marker_spent "$home"; } || fail 'P5b: aura did not spend the home marker'
+    boot
+    [[ $BOOTED == rc ]] || fail "P5b: a failed home boot was followed by $BOOTED, not the RC"
+    echo "P5b: failed trial -> home (return recorded there, no test or alarm ran); a failed home is still followed by the RC"
+
+    [[ $(cat "$m2pm/trials/$t/kernel" 2>/dev/null) == "$t" && -s $m2pm/trials/$t/bundle/modules.tar ]] ||
+        { echo "P6 and P7 skipped: $t does not own a kernel"; return 0; }
+    echo "== P6: $t replaces the home $home"
+    setup_home "$work/P6"
+    promote_now "$home" >"$R/p1.log" 2>&1 || { cat "$R/p1.log"; fail 'P6 first promote failed'; }
+    boot
+    [[ $BOOTED == "$home" ]] || fail "P6: booted $BOOTED"
+    stay_trial "$t"
+    marker_is $'ready\nm1n1/j414c-'"$home"$'.bin\n' || fail "P6: $t did not return the marker to $home"
+    promote_now "$t" >"$R/p6.log" 2>&1 || { cat "$R/p6.log"; fail 'P6 replace failed'; }
+    grep -E '^==|acknowledgement:|marker:|menu:|home record|Verified home' "$R/p6.log"
+    cmp -s "$m2pm/trials/$t/home/handoff/limine.conf" "$R/boot/efi/boot/limine/limine.conf" || fail 'P6: menu not switched'
+    marker_is $'ready\nm1n1/j414c-'"$t"$'.bin\n' || fail "P6: marker not ready for $t"
+    [[ $(jq -r .name "$R/var/lib/j414c-home/home.json") == "$t" ]] || fail 'P6: home record'
+    { [[ -e $R/boot/efi/m1n1/j414c-$home.bin && -e $R/boot/j414c-$home.efi && -d $R/usr/lib/modules/$rel ]]; } || fail 'P6: the old home lost files'
+    { [[ ! -e $R/etc/systemd/system/j414c-$t-test.service && ! -e $R/var/lib/j414c-$t ]]; } || fail "P6: $t is still a trial"
+    boot
+    { [[ $BOOTED == "$t" ]] && marker_is $'ready\nm1n1/j414c-'"$t"$'.bin\n'; } || fail "P6: booted $BOOTED"
+    [[ $(SETTLED_ROOT=$R settled_boot) == home ]] || fail 'P6: not settled as the home'
+    echo "P6: $t replaced $home as the home; the next plain reboot booted $t and its acknowledgement marked it ready"
+
+    echo "== P7: remove the replaced home $home and the dock05 kit"
+    remove_now() { "$factory/remove-kernel" --rehearse-root "$R" "$@" >"$R/remove.sh" && bash "$R/remove.sh"; }
+    remove_now "$t" >"$R/p7a.log" 2>&1 && fail 'P7: removed the home'
+    grep -q "STOP: $t is the home" "$R/p7a.log" || { cat "$R/p7a.log"; fail 'P7 refusal reason'; }
+    remove_now "$home" dock05 >"$R/p7.log" 2>&1 || { cat "$R/p7.log"; fail 'P7 remove failed'; }
+    grep -E '^==|removed|Verified home|^Removed' "$R/p7.log"
+    for n in "$home" dock05; do
+        { [[ ! -e $R/boot/j414c-$n.efi && ! -e $R/boot/efi/m1n1/j414c-$n.bin && ! -e $R/boot/efi/EFI/J414c/j414c-$n-handoff.efi ]] &&
+          [[ -z $(compgen -G "$R/usr/lib/modules/*-j414c-$n-*") ]] && ! "$factory/home/pacman-stub" "$R" -Qq "j414c-$n-retention" >/dev/null; } || fail "P7: $n left files"
+    done
+    { [[ -z $(compgen -G "$R/etc/systemd/system/j414c-dock05-ack*") && ! -e $R/usr/local/libexec/j414c-dock05-ack && ! -e $R/var/lib/j414c-default-dock05 ]]; } || fail 'P7: dock05 kit left files'
+    { [[ -e $R/boot/j414c-$t.efi && -e $R/boot/efi/m1n1/j414c-$t.bin && -e $R/boot/efi/m1n1/boot.bin && -e $R/boot/efi/EFI/J414c/j414c-rc.efi ]]; } || fail 'P7: removed a file the home or the fallback needs'
+    boot
+    { [[ $BOOTED == "$t" ]] && marker_is $'ready\nm1n1/j414c-'"$t"$'.bin\n'; } || fail "P7: booted $BOOTED"
+    [[ $(SETTLED_ROOT=$R settled_boot) == home ]] || fail 'P7: not settled as the home'
+    echo "P7: $home and the dock05 kit are gone; the home $t verifies and boots"
+}
+if [[ -n $promote_mode ]]; then
+    run_promote "$1" "$2"
+    echo "REHEARSAL PASSED ($work)"
+    exit 0
+fi
+t1=$1
+echo "== L: per-trial command line"
+python3 -I - "$factory" "$work" <<'EOF' || fail 'per-trial command line'
+import json, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from common import LOADERS, TRIALS, REF_CMDLINE, CMD_SHA, Trial, cmdline_section, digest, luks_only_change
+ref = REF_CMDLINE.read_bytes().split()
+u = b'41d480f4-9b97-4f2e-a9d1-fa85a0fb8b20'
+i = ref.index(b'rd.luks.name=' + u + b'=root')
+assert digest(cmdline_section(REF_CMDLINE)) == CMD_SHA, 'section formula'
+ok = [ref, ref[:i] + ref[i+1:], ref[:i+1] + [b'rd.luks.options=' + u + b'=nofail'] + ref[i+1:],
+      ref[:i] + [b'rd.luks.name=' + u + b'=other'] + ref[i+1:], [b'rd.luks.uuid=' + u] + ref[:i] + ref[i+1:]]
+bad = [ref[1:], ref[:-1], ref + [b'debug'], [ref[1], ref[0]] + ref[2:], ref[:i] + [b'luks.name=' + u + b'=root'] + ref[i+1:],
+       [a.replace(b'subvol=@', b'subvol=@x') for a in ref]]
+assert all(luks_only_change(ref, a) for a in ok) and not any(luks_only_change(ref, a) for a in bad), 'rd.luks.* rule'
+dump = Path(sys.argv[2]) / 'cmdline-section'
+for d in sorted(TRIALS.iterdir()):
+    if not (d / 'bundle/lib/receipt.json').is_file():
+        continue
+    loader = (d / 'loader').read_text().strip() if (d / 'loader').is_file() else ''
+    if loader and (LOADERS / loader / 'DO-NOT-USE').exists():
+        # Trial() refuses a withdrawn loader: such a trial is never composed or booted again.
+        print(f'L: {d.name}: skipped, its loader {loader} is withdrawn')
+        continue
+    t = Trial(d.name)
+    r = json.loads((d / 'bundle/lib/receipt.json').read_text())
+    assert r['cmdline_section_sha256'] == t.cmdline_sha == (t.cmdline_sha if t.cmdline else CMD_SHA), d.name
+    efi = d / 'bundle' / t.efi
+    if efi.is_file():  # finished trials' bundles keep the receipt but not the UKI
+        subprocess.run(['objcopy', '--dump-section', f'.cmdline={dump}', efi, dump.with_suffix('.efi')], check=True)
+        sec = dump.read_bytes()
+        assert digest(sec) == t.cmdline_sha, d.name
+        if t.cmdline:
+            assert sec == cmdline_section(t.cmdline) and luks_only_change(ref, sec.rstrip(b'\0').split(), t.cmdline_extra), d.name
+    print(f'L: {d.name}: .cmdline', 'trials/' + t.kernel + '/cmdline' if t.cmdline else 'reference', r['cmdline_section_sha256'][:16],
+          '(UKI checked)' if efi.is_file() else '(receipt only)')
+print('L: rd.luks.* rule accepts', len(ok), 'and refuses', len(bad), 'fixed examples; section formula gives the reference digest')
+EOF
+echo "== A: hanging test, killed at the limit; the wrapper reboots at once"
+GRACE=2; newroot "$work/A"
+install_trial "$t1" 'echo "test: hanging on purpose (TRIAL=$TRIAL)"; sleep 1000' single
+arm "$t1"
+start=$SECONDS; boot; took=$((SECONDS - start))
+st=$R/var/lib/j414c-$t1; limit=$(sed -n 's/^limit_s=//p' "$st/status")
+cat "$st/status"; echo "boot took ${took}s"
+[[ $BOOTED == "$t1" ]] || fail "booted $BOOTED"
+for want in exit=124 timed_out=yes result=fail; do grep -qx "$want" "$st/status" || fail "limit not enforced: no $want"; done
+{ ((took >= limit && took < limit + 12)); } || fail "wrapper took ${took}s for a ${limit}s limit"
+{ [[ -e $R/reboot-requested && ! -e $R/reboot-forced ]]; } || fail 'the wrapper did not request the reboot'
+if ! marker_is "$HOME_ARMED" || [[ -e $R/boot/efi/m1n1/j414c-$t1.bin ]]; then fail 'home not armed for the reboot, or Stage 2 not reclaimed'; fi
+[[ $(crumbs "$t1") == 'returned-to-home booted identity-ok test-start test-exit=124 logs-saved home-armed reboot-requested' ]] || fail "breadcrumbs: $(crumbs "$t1")"
+{ [[ -s $st/kernel.dmesg && -s $st/kernel.journal && -e $st/kernel.errors && -s $st/results/before/devices.tsv && -s $st/results/after/devices.tsv ]]; } || fail 'logs or snapshots missing'
+
+echo "== A2: hung wrapper; the alarm backstop reboots at limit + 20 s and forces after GRACE"
+GRACE=2 LIMIT=5; newroot "$work/A2"
+install_trial "$t1" 'sleep 1000' single
+unset LIMIT
+arm "$t1"
+printf 'spent' | dd of="$R/boot/efi/aura-try" conv=notrunc status=none; identity "$t1"
+"$R/usr/local/lib/j414c-$t1/marker" restore >/dev/null
+start=$SECONDS
+setsid "$R/usr/local/lib/j414c-$t1/alarm" >"$R/alarm.out" 2>&1 & alarm=$!
+setsid "$R/usr/local/lib/j414c-$t1/run" & wrapper=$!; disown "$wrapper"
+until grep -q ' test-start' "$R/var/lib/j414c-$t1/breadcrumbs" 2>/dev/null; do sleep 0.1; done
+pkill -STOP -s "$wrapper"
+wait "$alarm"; took=$((SECONDS - start))
+until [[ -e $R/reboot-forced ]]; do sleep 0.1; ((SECONDS - start < 40)) || fail 'no forced reboot'; done
+pkill -KILL -s "$wrapper"; pkill -CONT -s "$wrapper" 2>/dev/null || true
+echo "alarm requested the reboot after ${took}s"
+{ ((took >= 25 && took < 29)); } || fail "alarm took ${took}s for limit 5 + 20"
+{ [[ -e $R/reboot-requested && ! -e $R/var/lib/j414c-$t1/alarm-once ]]; } || fail 'alarm did not request the reboot'
+[[ $(crumbs "$t1") == 'returned-to-home booted identity-ok test-start reboot-requested reboot-forced' ]] || fail "breadcrumbs: $(crumbs "$t1")"
+
+echo "== B: another Stage 2 with the same kernel release booted"
+GRACE=2; newroot "$work/B"
+install_trial "$t1" 'touch "$PWD/../test-ran"' single
+identity "$t1"; printf 'm1n1/j414c-zzzzzz.bin\0' >"$R/proc/device-tree/chosen/aurora,trial"
+"$R/usr/local/lib/j414c-$t1/run" --check && fail 'run --check accepted a sibling boot'
+grep -q 'alarm not armed: device tree names another Stage 2' <<<"$("$R/usr/local/lib/j414c-$t1/alarm")" || fail 'alarm armed on a sibling boot'
+grep -q 'nothing done' <<<"$("$R/usr/local/lib/j414c-$t1/run")" || fail 'wrapper ran on a sibling boot'
+st=$R/var/lib/j414c-$t1
+{ [[ -e $st/run-once && -e $st/alarm-once && ! -e $st/breadcrumbs && ! -e $st/test-ran && ! -e $R/reboot-requested ]]; } || fail 'a sibling boot consumed something'
+echo "B: alarm and wrapper skipped; run-once and alarm-once kept"
+
+echo "== C: passing test"
+newroot "$work/C"
+install_trial "$t1" 'echo "test: ok in $PWD"; echo fact >facts.tsv' single
+arm "$t1"; boot
+st=$R/var/lib/j414c-$t1
+if ! grep -qx 'result=pass' "$st/status" || [[ ! -s $st/results/facts.tsv || ! -e $R/reboot-requested ]]; then fail 'status'; fi
+[[ $(crumbs "$t1") == 'returned-to-home booted identity-ok test-start test-exit=0 logs-saved home-armed reboot-requested' ]] || fail "breadcrumbs: $(crumbs "$t1")"
+echo "C: $(paste -sd' ' "$st/status")"
+
+echo "== T: stay mode (pass and fail): the alarm ends with the test, nothing reboots"
+GRACE=2 LIMIT=2 STAY=1
+declare -A sessions=() roots=()
+for c in pass fail; do
+    newroot "$work/T-$c"; roots[$c]=$R
+    install_trial "$t1" "$( [[ $c == pass ]] && echo 'echo ok' || echo 'echo failing on purpose; exit 1')" single
+    arm "$t1"; STAYING=1 boot
+    sessions[$c]="${BOOT_SESSIONS[*]}"
+done
+unset STAY LIMIT
+for c in pass fail; do
+    R=${roots[$c]}; st=$R/var/lib/j414c-$t1
+    grep -q "staying result=$c" "$st/breadcrumbs" || fail "T-$c: did not stay: $(crumbs "$t1")"
+    [[ -e $st/alarm-cancelled && ! -e $R/reboot-requested ]] || fail "T-$c: alarm not cancelled or reboot requested"
+    for sid in ${sessions[$c]}; do
+        left=$(pgrep -s "$sid" -a 2>/dev/null) && fail "T-$c: processes left in session $sid: $left"
+    done
+done
+echo "T: both stayed, no alarm process left; waiting past the alarm deadline (22 s) ..."
+sleep 24
+for c in pass fail; do
+    R=${roots[$c]}
+    [[ ! -e $R/reboot-requested && ! -e $R/reboot-forced ]] || fail "T-$c: a reboot was requested after the deadline"
+    grep -q 'reboot' "$R/var/lib/j414c-$t1/breadcrumbs" && fail "T-$c: reboot breadcrumb"
+    marker_is "$READY" || fail "T-$c: marker not ready"
+done
+echo "T: stay pass and stay fail: no alarm process survived, no reboot requested 24 s later, marker ready"
+
+echo "== D: error filter on fixed dmesg -x lines"
+re=$(sed -n "s/^fault_re='\(.*\)'$/\1/p" "$R/usr/local/lib/j414c-$t1/run")
+[[ -n $re ]] || fail 'filter not found in run'
+cat >"$work/sample.dmesg" <<'LOG'
+kern  :info  : [    0.270494] iommu: Default domain type: Translated
+kern  :info  : [    0.270496] iommu: DMA domain TLB invalidation policy: strict mode
+kern  :warn  : [    6.948058] OF: overlay: WARNING: memory leak will occur if overlay removed, property: /soc/x/status
+kern  :info  : [    7.100000] apple-dart 285800000.iommu: params 1e313020, CTC flush off
+kern  :err   : [    6.422229] apple-jpeg 38d000000.jpeg: error -ENODEV: unsupported HWREV 0xe0010
+kern  :err   : [    9.000000] apple-dart 39b000000.iommu: translation fault: status:0x1 stream:0 iova:0x1000
+kern  :warn  : [   10.000000] ------------[ cut here ]------------
+kern  :warn  : [   10.000001] WARNING: CPU: 3 PID: 1 at drivers/soc/apple/x.c:12 f+0x10/0x20
+kern  :emerg : [   11.000000] Internal error: Oops: 0000000096000004 [#1] SMP
+kern  :err   : [   12.000000] INFO: task kworker/0:1:42 blocked for more than 20 seconds.
+LOG
+grep -E "$re" "$work/sample.dmesg" >"$work/sample.errors" || true
+if [[ $(wc -l <"$work/sample.errors") != 5 ]] || grep -q 'Default domain\|params\|overlay' "$work/sample.errors"; then fail 'error filter'; fi
+echo "D: 5 faults kept, Default domain / params / overlay lines not matched"
+
+if (($# == 3)); then
+    t2=$2 t3=$3 q=0123456789abcdef0123456789abcdef
+    echo "== Q: queue $t1 -> $t2 -> $t3 (limit 6 s)"
+    GRACE=600 LIMIT=6; newroot "$work/Q"
+    install_trial "$t3" 'echo ok >facts.tsv' queued $q 3/3 -
+    install_trial "$t2" 'echo "hanging"; sleep 1000' queued $q 2/3 "$t3"
+    install_trial "$t1" 'echo ok >facts.tsv' first $q 1/3 "$t2"
+    unset LIMIT
+    arm "$t1"
+    marker_armed "$t1" || fail 'queue not armed'
+    boot
+    { [[ $BOOTED == "$t1" ]] && grep -qx 'result=pass' "$R/var/lib/j414c-$t1/status" && grep -qx "chain=armed" "$R/var/lib/j414c-$t1/status"; } || fail "$t1 boot"
+    { marker_armed "$t2" && [[ -e $R/var/lib/j414c-$t2/pending && ! -e $R/var/lib/j414c-$t2/stage2.bin && -e $R/boot/efi/m1n1/j414c-$t2.bin && ! -e $R/boot/efi/m1n1/j414c-$t1.bin && -e $R/reboot-requested ]]; } || fail "$t2 not armed after $t1"
+    [[ $(crumbs "$t1") == "returned-to-home booted identity-ok test-start test-exit=0 logs-saved chained-next=$t2 chain-armed=$t2 reboot-requested" ]] || fail "breadcrumbs $t1: $(crumbs "$t1")"
+    echo "Q1: $t1 passed, $t2 armed"
+    # The step cannot be replayed on the same boot: the pointer is consumed and t2 is pending.
+    identity "$t1"; cp "$R/var/lib/j414c-$t1/returned" "$R/proc/sys/kernel/random/boot_id"
+    grep -q refused <<<"$("$R/usr/local/lib/j414c-$t2/marker" chain "$t1" 2>&1)" || fail 'chain replay accepted'
+    printf '%s\n' "$t2" >"$R/var/lib/j414c-$t1/next"
+    grep -q refused <<<"$("$R/usr/local/lib/j414c-$t2/marker" chain "$t1" 2>&1)" || fail 'chain replay with a restored pointer accepted'
+    rm "$R/var/lib/j414c-$t1/next"
+    marker_armed "$t2" || fail 'replay changed the marker'
+    boot
+    st=$R/var/lib/j414c-$t2
+    { [[ $BOOTED == "$t2" ]] && grep -qx 'exit=124' "$st/status" && grep -qx 'timed_out=yes' "$st/status" && grep -qx 'chain=armed' "$st/status"; } || fail "$t2 boot"
+    { marker_armed "$t3" && [[ -e $R/boot/efi/m1n1/j414c-$t3.bin && ! -e $R/boot/efi/m1n1/j414c-$t2.bin ]]; } || fail "$t3 not armed after $t2"
+    [[ $(crumbs "$t2") == "armed-by=$t1 returned-to-home booted identity-ok test-start test-exit=124 logs-saved chained-next=$t3 chain-armed=$t3 reboot-requested" ]] || fail "breadcrumbs $t2: $(crumbs "$t2")"
+    echo "Q2: $t2 hung, killed at 6 s, logs saved, $t3 armed"
+    boot
+    st=$R/var/lib/j414c-$t3
+    { [[ $BOOTED == "$t3" ]] && grep -qx 'result=pass' "$st/status" && grep -qx 'next=-' "$st/status" && grep -qx 'chain=none' "$st/status"; } || fail "$t3 boot"
+    { marker_is "$HOME_ARMED" && [[ -e $R/reboot-requested ]]; } || fail 'dock05 not armed after the last trial'
+    for f in "$R"/boot/efi/m1n1/*; do [[ ${f##*/} == boot.bin || ${f##*/} == j414c-stock.bin || ${f##*/} == j414c-dock05.bin ]] || fail "Stage 2 left on the ESP: $f"; done
+    rel3=$(jq -r .kernel_release "$m2pm/trials/$t3/bundle/lib/receipt.json")
+    [[ $(trees) == *"$rel3"* ]] || fail "$t3's tree did not survive to its own boot"
+    boot
+    [[ $BOOTED == dock05 ]] || fail "after the queue booted $BOOTED"
+    [[ -z $(trees) ]] || fail "module trees not cleaned once the queue finished: $(trees)"
+    for t in "$t1" "$t2" "$t3"; do
+        { [[ ! -e $R/var/lib/j414c-$t/run-once && ! -e $R/var/lib/j414c-$t/alarm-once ]]; } || fail "$t one-shot files left"
+        for u in "$t1" "$t2" "$t3"; do
+            [[ $u == "$t" ]] && continue
+            identity "$t"
+            "$R/usr/local/lib/j414c-$u/marker" chain "$t" >/dev/null 2>&1 && fail "replayed chain $t -> $u"
+        done
+    done
+    marker_is "$READY" || fail 'replays changed the marker'
+    echo "Q3: $t3 passed and armed dock05, next boot dock05 (whose module cleanup runs again: no trial left to run); no chain step can be replayed"
+
+    echo "== K: queue $t2 -> $t3, wrapper killed during the test"
+    GRACE=600 LIMIT=6; newroot "$work/K"
+    install_trial "$t3" 'echo ok' queued $q 2/2 -
+    install_trial "$t2" 'sleep 1000' first $q 1/2 "$t3"
+    unset LIMIT
+    arm "$t2"; boot kill
+    { [[ $BOOTED == "$t2" ]] && marker_is "$READY"; } || fail 'marker not ready after the killed wrapper'
+    { [[ ! -e $R/var/lib/j414c-$t3/pending && -e $R/var/lib/j414c-$t3/stage2.bin && -e $R/var/lib/j414c-$t2/next && ! -e $R/boot/efi/m1n1/j414c-$t3.bin ]]; } || fail "$t3 armed after a killed wrapper"
+    [[ $(crumbs "$t2") == 'returned-to-home booted identity-ok test-start' ]] || fail "breadcrumbs $t2: $(crumbs "$t2")"
+    boot
+    [[ $BOOTED == dock05 ]] || fail "after the kill booted $BOOTED"
+    [[ $(trees) == *"$(jq -r .kernel_release "$m2pm/trials/$t3/bundle/lib/receipt.json")"* ]] || fail "dock05 boot removed $t3's tree while it was still to run"
+    echo "K: marker stayed ready for dock05, $t3 not armed, next boot dock05"
+
+    echo "== R: queued trial armed, its kernel never reaches userspace; RC fallback"
+    GRACE=600 LIMIT=6; newroot "$work/R"
+    install_trial "$t3" 'echo ok' queued $q 2/2 -
+    install_trial "$t2" 'echo ok' first $q 1/2 "$t3"
+    unset LIMIT
+    arm "$t2"; boot
+    marker_armed "$t3" || fail "$t3 not armed"
+    NEVER_USERSPACE=1 boot
+    { [[ $BOOTED == "$t3" ]] && marker_spent "$t3"; } || fail 'aura did not spend the marker'
+    boot
+    { [[ $BOOTED == rc ]] && marker_is "$READY" && [[ -e $R/var/lib/j414c-$t3/consumed && ! -e $R/boot/efi/m1n1/j414c-$t3.bin && -e $R/var/lib/j414c-$t3/run-once ]]; } || fail 'RC fallback did not restore dock05'
+    [[ ! -e $R/var/lib/j414c-$t3/breadcrumbs ]] || grep -q 'returned-to-home home=dock05 release=7.3.0-7-1-ARCH from=spent' "$R/var/lib/j414c-$t3/breadcrumbs" || fail 'RC breadcrumb'
+    [[ $(trees) == *"$(jq -r .kernel_release "$m2pm/trials/$t3/bundle/lib/receipt.json")"* ]] || fail "RC boot removed $t3's tree"
+    echo "R: the RC boot's return service restored ready for dock05 and reclaimed the Stage 2; no test or alarm ran; trees kept"
+
+    echo "== M: queue $t1 -> $t2 without the module-cleanup drop-in (the first hardware queue)"
+    GRACE=600 LIMIT=6 NO_KEEP=1; newroot "$work/M"
+    install_trial "$t2" 'echo ok' queued $q 2/2 -
+    install_trial "$t1" 'echo ok' first $q 1/2 "$t2"
+    unset LIMIT NO_KEEP
+    rel2=$(jq -r .kernel_release "$m2pm/trials/$t2/bundle/lib/receipt.json")
+    [[ $rel2 != "$(jq -r .kernel_release "$m2pm/trials/$t1/bundle/lib/receipt.json")" ]] || fail "M needs $t1 and $t2 with different releases"
+    arm "$t1"; boot
+    { grep -qx 'chain=failed' "$R/var/lib/j414c-$t1/status" && grep -q "No such file or directory: '$R/usr/lib/modules/$rel2/" "$R/var/lib/j414c-$t1/run.log"; } || fail 'M did not reproduce the missing tree'
+    { marker_is "$HOME_ARMED" && [[ ! -e $R/var/lib/j414c-$t2/pending && -e $R/usr/lib/modules/.old/$rel2 ]]; } || fail "M: $t2 armed or tree not moved"
+    boot; [[ $BOOTED == dock05 ]] || fail "M: booted $BOOTED"
+    echo "M: without the drop-in, $t2's tree went to .old on $t1's boot, the chain step refused, the wrapper armed dock05 instead, next boot dock05"
+fi
+if (($# == 3)); then
+    echo "== S: queue $t2 armed from $t1's boot after the operator stopped $t1's test"
+    # shellcheck source=SCRIPTDIR/templates/settled.sh
+    source "$factory/templates/settled.sh"
+    # systemctl show -p ActiveState --value <unit>: the fake root's unit states, inactive by default.
+    systemctl() { cat "$R/unit-state/$5" 2>/dev/null || echo inactive; }
+    GRACE=600 LIMIT=6; newroot "$work/S"
+    install_trial "$t1" 'sleep 1000' single
+    install_trial "$t2" 'echo ok >facts.tsv' first "$q" 1/1 -
+    unset LIMIT
+    arm "$t1"; boot kill
+    st1=$R/var/lib/j414c-$t1
+    [[ $BOOTED == "$t1" && -e $st1/started && ! -e $st1/status ]] || fail 'S: no operator-stopped trial'
+    snap() { (cd "$st1" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
+    before=$(snap)
+    mkdir -p "$R/unit-state"; echo active >"$R/unit-state/j414c-$t1-test.service"
+    SETTLED_ROOT=$R settled_boot >/dev/null 2>&1 && fail 'S: settled while the test unit is active'
+    rm "$R/unit-state/j414c-$t1-test.service"
+    [[ $(SETTLED_ROOT=$R settled_boot) == "$t1" ]] || fail 'S: settled_boot did not accept the finished trial boot'
+    cp "$st1/returned" "$work/returned"; echo other >"$st1/returned"
+    grep -q 'not arming from this boot' <<<"$("$R/usr/local/lib/j414c-$t2/marker" arm 2>&1)" || fail 'S: armed although the running trial did not return on this boot'
+    cp "$work/returned" "$st1/returned"; touch "$st1/run-once"
+    grep -q 'not arming from this boot' <<<"$("$R/usr/local/lib/j414c-$t2/marker" arm 2>&1)" || fail 'S: armed before the running trial started its test'
+    rm "$st1/run-once"
+    "$R/usr/local/lib/j414c-$t2/marker" arm >/dev/null || fail "S: $t2 not armed from $t1's boot"
+    marker_armed "$t2" || fail 'S: marker'
+    { "$R/usr/local/lib/j414c-$t2/marker" cancel >/dev/null && marker_is "$READY"; } || fail 'S: cancel from the trial boot'
+    [[ ! -e $R/boot/efi/m1n1/j414c-$t2.bin ]] || fail 'S: cancel did not reclaim the Stage 2'
+    cp "$m2pm/trials/$t2/bundle/j414c-$t2.bin" "$R/boot/efi/m1n1/"   # what a new deploy places
+    { "$R/usr/local/lib/j414c-$t2/marker" arm >/dev/null && marker_armed "$t2"; } || fail 'S: re-arm'
+    [[ $(snap) == "$before" ]] || fail "S: $t1's state changed"
+    boot
+    { [[ $BOOTED == "$t2" ]] && grep -qx 'result=pass' "$R/var/lib/j414c-$t2/status" && marker_is "$HOME_ARMED"; } || fail "S: $t2 boot"
+    [[ $(snap) == "$before" ]] || fail "S: $t1's state changed on $t2's boot"
+    echo "S: armed from $t1's operator-stopped boot (refused while unreturned, unstarted or active), cancel and re-arm worked, $t2 ran; $t1's state unchanged"
+fi
+echo "REHEARSAL PASSED ($work)"

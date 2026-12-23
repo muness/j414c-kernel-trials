@@ -1,0 +1,35 @@
+{
+ "trial": "irthr2",
+ "kernel": "7.4.0-j414c-ir7638-71e8d760",
+ "probes": {
+  "irq": {
+   "completed": true,
+   "effect": true,
+   "irq": "182 brcmf_pcie_intr",
+   "chip": "PCI-MSI-0000:01:00.0",
+   "default": {
+    "effective": "0-11",
+    "thread_allowed": "0-11",
+    "thread_on": {
+     "7": 50
+    },
+    "fired": 849
+   },
+   "asked_0-3": {
+    "effective": "0-3",
+    "thread_allowed": "0-3",
+    "thread_on": {
+     "0": 50
+    },
+    "fired": 672
+   },
+   "took_s": 7.5
+  }
+ },
+ "failed_units": [
+  "session-1.scope"
+ ],
+ "displays": [
+  "card1-eDP-1"
+ ]
+}

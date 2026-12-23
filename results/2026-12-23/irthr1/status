@@ -1,0 +1,13 @@
+result=fail
+exit=1
+identity=ok
+timed_out=no
+trial=irthr1
+kernel_release=7.4.0-j414c-ir7638-71e8d760
+boot_id=0e1fca46-f7ee-4fb0-ade9-832a0fcc0af9
+error_lines=3
+limit_s=200
+elapsed_s=1
+wall_s=1
+next=-
+chain=none

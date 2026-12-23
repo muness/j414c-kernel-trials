@@ -1,0 +1,22 @@
+{
+ "trial": "ps7639",
+ "kernel": "7.4.0-j414c-ps7639-a9aa1e91",
+ "probes": {
+  "psimon": {
+   "completed": true,
+   "effect": true,
+   "allowed": "0-3",
+   "wakeups": 64,
+   "samples_on": {
+    "3": 60
+   },
+   "took_s": 6.3
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

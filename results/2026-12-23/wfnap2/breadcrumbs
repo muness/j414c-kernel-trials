@@ -1,0 +1,11 @@
+2026-12-23T12:52:24-0500 up=11.93 armed-by=irthr2
+2026-12-23T12:52:47-0500 up=3.04 returned-to-home home=nv7685 release=7.4.0-j414c-wf7652-6f2e637d from=spent
+2026-12-23T12:52:48-05:00 up=3.67 booted
+2026-12-23T12:52:48-05:00 up=3.68 alarm-armed seconds=320
+2026-12-23T12:52:48-05:00 up=3.76 identity-ok
+2026-12-23T12:52:48-05:00 up=3.87 test-start
+2026-12-23T12:53:50-05:00 up=64.03 test-exit=0
+2026-12-23T12:53:50-05:00 up=64.25 logs-saved
+2026-12-23T12:53:50-0500 up=64.44 chained-next=wfidl2
+2026-12-23T12:53:50-05:00 up=64.46 chain-armed=wfidl2
+2026-12-23T12:53:50-05:00 up=64.52 reboot-requested

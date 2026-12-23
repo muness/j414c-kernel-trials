@@ -1,0 +1,13 @@
+result=fail
+exit=1
+identity=ok
+timed_out=no
+trial=wf7352
+kernel_release=7.4.0-j414c-wf7352-be2e7994
+boot_id=60b9b4e4-3f9d-4137-8bac-4ac46ba0a592
+error_lines=149
+limit_s=200
+elapsed_s=55
+wall_s=56
+next=irthr1
+chain=armed

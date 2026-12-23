@@ -1,0 +1,17 @@
+[Unit]
+Description=Backstop: reboot out of the @TRIAL@ trial @ALARM@ s after its test starts
+ConditionKernelVersion==@REL@
+ConditionPathExists=@STATE@/alarm-once
+RequiresMountsFor=@STATE@ @LIB@
+After=j414c-@TRIAL@-return.service
+Before=j414c-@TRIAL@-test.service
+
+[Service]
+Type=exec
+ExecCondition=@LIB@/run --check
+ExecStart=@LIB@/alarm
+KillMode=process
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

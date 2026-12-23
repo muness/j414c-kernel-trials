@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=bt7347
+kernel_release=7.4.0-j414c-bt7347-4d7fd602
+boot_id=4fe9cf85-1cda-4ce1-b29a-a770bc74dbab
+error_lines=66
+limit_s=200
+elapsed_s=31
+wall_s=61
+next=-
+chain=none

@@ -1,0 +1,37 @@
+#!/usr/bin/python3 -I
+"""check-build <trial>: derive the trial's guarded U-Boot as a filename-only delta from the
+authenticated dock04 bytes, into trials/<trial>/prep/loader (generalizes ave5676/loader/check-build).
+The six-character trial name keeps every byte offset: `j414c-dock04.` and `j414c-<trial>.` have
+the same length, which is why trial names are exactly six characters."""
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common import (AURA, SELECTOR, SELECTOR_SHA, UBOOT_SRC, UBOOT_REV, PREDECESSOR, PREDECESSOR_PINS, TOKEN,
+                    Trial, require, sha, digest)
+
+require(len(sys.argv) == 2, 'usage: check-build <trial>')
+t = Trial(sys.argv[1])
+dest = t.prep / 'loader'
+require(not dest.exists(), f'{dest} exists; not overwriting it')
+require(subprocess.check_output(['git', '-C', UBOOT_SRC, 'rev-parse', 'HEAD']).strip() == UBOOT_REV.encode() and
+        not subprocess.check_output(['git', '-C', UBOOT_SRC, 'status', '--porcelain']), 'U-Boot source not clean at reviewed revision')
+selector = SELECTOR.read_bytes()
+require(digest(selector) == SELECTOR_SHA and selector == AURA.read_bytes() +
+        b'chosen.aurora,j414c-selector=1\nchainload=78c96ef4-9e41-493b-b093-d624abbfb1fc;m1n1/j414c-stock.bin\n', 'stock selector differs')
+new = f'j414c-{t.name}.'.encode()
+require(len(new) == len(TOKEN), 'trial token length differs from the predecessor token')
+(dest / 'uboot-build').mkdir(parents=True)
+for name, pin in PREDECESSOR_PINS.items():
+    before = (PREDECESSOR / name).read_bytes()
+    require(digest(before) == pin and before.count(TOKEN) == 3, 'invalid predecessor: ' + name)
+    after = before.replace(TOKEN, new)
+    require(len(after) == len(before) and after.count(new) == 3, 'not a filename-only change: ' + name)
+    (dest / name).write_bytes(after)
+    print(sha(dest / name), name)
+cmd = (dest / 'bootcmd').read_bytes()
+for needle in (b'test "${x}" = m1n1/j414c-' + t.name.encode() + b'.bin &&', b'ext4size nvme 0:5 /' + t.efi.encode() + b' &&',
+               b'ext4load nvme 0:5 ${kernel_addr_r} /' + t.efi.encode() + b' ${filesize}'):
+    require(cmd.count(needle) == 1, 'bootcmd does not name the trial exactly once: ' + needle.decode())

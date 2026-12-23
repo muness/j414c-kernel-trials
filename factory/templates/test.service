@@ -1,0 +1,21 @@
+[Unit]
+Description=One-shot J414c trial @TRIAL@ test
+ConditionKernelVersion==@REL@
+ConditionPathExists=@STATE@/run-once
+Requires=j414c-@TRIAL@-return.service
+Wants=j414c-@TRIAL@-alarm.service
+After=j414c-@TRIAL@-return.service j414c-@TRIAL@-alarm.service systemd-udevd.service systemd-modules-load.service
+RequiresMountsFor=/boot /boot/efi @STATE@ @LIB@ /usr/lib/modules
+
+[Service]
+Type=exec
+# Only this trial's boot: a sibling sharing the kernel release is skipped, consuming nothing.
+ExecCondition=@LIB@/run --check
+ExecStart=@LIB@/run
+RuntimeMaxSec=@RUNMAX@
+# The wrapper's forced-reboot watchdog must survive this unit's stop at shutdown.
+KillMode=process
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

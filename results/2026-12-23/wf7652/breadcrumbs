@@ -1,0 +1,11 @@
+2026-12-23T12:06:02-0500 up=124.67 armed-by=wfmain
+2026-12-23T12:06:30-0500 up=2.98 returned-to-home home=nv7685 release=7.4.0-j414c-wf7652-6f2e637d from=spent
+2026-12-23T12:06:30-05:00 up=3.26 booted
+2026-12-23T12:06:30-05:00 up=3.36 alarm-armed seconds=220
+2026-12-23T12:06:30-05:00 up=3.44 identity-ok
+2026-12-23T12:06:30-05:00 up=3.56 test-start
+2026-12-23T12:07:25-05:00 up=56.44 test-exit=1
+2026-12-23T12:07:25-05:00 up=56.63 logs-saved
+2026-12-23T12:07:25-0500 up=56.81 chained-next=wf7352
+2026-12-23T12:07:25-05:00 up=56.83 chain-armed=wf7352
+2026-12-23T12:07:25-05:00 up=56.87 reboot-requested

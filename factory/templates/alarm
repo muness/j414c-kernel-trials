@@ -1,0 +1,60 @@
+#!/usr/bin/bash
+# Independent reboot alarm for trial @TRIAL@. Generated; do not edit.
+# Started just before j414c-@TRIAL@-test.service (which is ordered after it), it reboots
+# @ALARM@ s of awake time later (the test limit plus 20 s; CLOCK_MONOTONIC via monotimer, so
+# suspended time is not counted, as for the test limit) if the test wrapper has not rebooted by then:
+# the backstop for a hung test or wrapper. It arms only on the one trial boot:
+# this trial's Stage 2 in /chosen/aurora,trial (the kernel release alone is shared by
+# device-tree-only trials) and a one-shot state file it consumes before it waits.
+set -u
+export PATH=/usr/bin:/bin LC_ALL=C
+umask 027
+trial=@TRIAL@
+rel=@REL@
+root=@ROOT@
+state=@STATE@
+lib=@LIB@
+stage=m1n1/j414c-$trial.bin
+reboot=(@REBOOT@)
+force=(@FORCE@)
+cd "$state" || exit 0
+crumb() {
+    local up
+    read -r up _ <"$root/proc/uptime"
+    printf '%s up=%s %s\n' "$(date -Is)" "$up" "$1" >>breadcrumbs
+    sync breadcrumbs
+}
+refuse() { echo "alarm not armed: $1"; exit 0; }
+read -r running <"$root/proc/sys/kernel/osrelease" || refuse 'no release'
+[[ $running == "$rel" ]] || refuse "kernel $running"
+printf '%s\0' "$stage" | cmp -s - "$root/proc/device-tree/chosen/aurora,trial" || refuse 'device tree names another Stage 2'
+mv -T alarm-once alarm-armed 2>/dev/null || refuse 'one-shot state already consumed'
+cat "$root/proc/sys/kernel/random/boot_id" >alarm-armed
+sync alarm-armed; sync -f "$state"
+crumb "alarm-armed seconds=@ALARM@"
+# Wait in a child and stay interruptible: a stop (systemctl stop, or the wrapper's TERM when the
+# test ended normally) ends the wait and its child together, whatever the unit's KillMode.
+if [[ -x $lib/monotimer ]]; then "$lib/monotimer" @ALARM@ & else sleep @ALARM@ & fi
+waiter=$!
+trap 'kill "$waiter" 2>/dev/null; wait "$waiter" 2>/dev/null; echo "alarm stopped before it fired"; exit 0' TERM INT HUP
+echo "$$" >alarm.pid
+wait "$waiter"
+trap - TERM INT HUP
+# The wrapper ended normally (it stays, or it reboots by itself) and cancelled the alarm for this
+# boot; a stop that raced the deadline must not reboot a machine that stays.
+if [[ -s alarm-cancelled && $(<alarm-cancelled) == "$(<"$root/proc/sys/kernel/random/boot_id")" ]]; then
+    echo "alarm cancelled by the test wrapper"; exit 0
+fi
+timeout -k 1 3 journalctl --sync
+sync
+crumb reboot-requested
+# A clean shutdown that has not finished after @GRACE@ s is stuck. Everything is synced; force it.
+# The shutdown stops this unit first; KillMode=process spares this child, so the shutdown does
+# not wait for it, and the final kill of all processes ends it when the shutdown is not stuck.
+(
+    sleep @GRACE@
+    crumb reboot-forced 2>/dev/null
+    sync
+    "${force[@]}"
+) &
+"${reboot[@]}"

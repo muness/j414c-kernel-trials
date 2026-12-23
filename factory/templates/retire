@@ -1,0 +1,108 @@
+#!/usr/bin/bash
+# Remove the installed artifacts of the finished trial @TRIAL@ after verifying their digests.
+# Generated; run through `./authorize retire`, factory/cleanup or `factory/queue --cancel`.
+# Never reboots. The only marker call is `marker abandon`, for a `pending` an interrupted arm left
+# while the marker reads ready for the home.
+# A module tree another installed trial still uses, the running kernel's tree, or a
+# package-owned tree is kept. Results are copied to @TRIALDIR@/results/ first.
+set -Eeuo pipefail
+umask 022
+export PATH=/usr/bin:/bin LC_ALL=C
+trap 'echo "Stopped at line $LINENO" >&2' ERR
+trial=@TRIAL@
+rel=@REL@
+dest=/usr/local/lib/j414c-$trial
+state=/var/lib/j414c-$trial
+esp=/boot/efi
+E=$esp/m1n1/j414c-$trial.bin
+K=/boot/j414c-$trial.efi
+M=/usr/lib/modules/$rel
+U=/etc/systemd/system
+units=("j414c-$trial-return.service" "j414c-$trial-test.service" "j414c-$trial-alarm.service")
+archive=@TRIALDIR@/results
+[[ $EUID == 0 ]]
+[[ ! -e /var/lib/pacman/db.lck ]]
+@SETTLED@
+home_record || exit 1
+[[ $trial != "$HOME_NAME" ]] || { echo "$trial is the recorded home; retire never removes it" >&2; exit 1; }
+if [[ $(uname -r) == "$rel" ]] && printf 'm1n1/j414c-%s.bin\0' "$trial" | cmp -s - /proc/device-tree/chosen/aurora,trial; then
+    echo "$trial is the running trial; retire it from another boot" >&2; exit 1
+fi
+if printf 'armed\nm1n1/j414c-%s.bin\n' "$trial" | cmp -s - "$esp/aura-try"; then
+    echo "The marker is armed for $trial. Cancel first: sudo $dest/marker cancel" >&2; exit 1
+fi
+digest_is() { [[ -f $1 && ! -L $1 ]] && printf '%s  %s\n' "$2" "$1" | sha256sum --status -c; }
+tree_hash() { (cd "$1"; [[ -z $(find . ! -type d ! -type f -print -quit) ]]; find . -type f -print0 | sort -z | xargs -0r sha256sum -z -- | sha256sum | cut -d' ' -f1); }
+
+# Verify everything before removing anything.
+[[ ! -e $E ]] || digest_is "$E" @STAGE_SHA@ || { echo "$E differs from the trial Stage 2; leaving everything" >&2; exit 1; }
+[[ ! -e $K ]] || digest_is "$K" @UKI_SHA@ || { echo "$K differs from the trial UKI; leaving everything" >&2; exit 1; }
+if [[ -e $dest ]]; then
+    (cd "$dest" && sha256sum --strict --status -c) <<'SUMS' || { echo "$dest was modified; leaving everything" >&2; exit 1; }
+@LIBSUMS@
+SUMS
+fi
+for name in "${units[@]}"; do
+    [[ ! -e $U/$name ]] || cmp "$U/$name" "$dest/$name" || { echo "$U/$name was modified; leaving everything" >&2; exit 1; }
+done
+keep_modules=
+if [[ ! -e $M ]]; then
+    keep_modules='absent'
+elif [[ $(uname -r) == "$rel" ]]; then
+    keep_modules='the running kernel'
+elif [[ $rel == "$HOME_REL" ]]; then
+    keep_modules='the home kernel'
+elif pacman -Qqo "$M" >/dev/null 2>&1; then
+    keep_modules='owned by a package'
+else
+    for r in /usr/local/lib/j414c-*/receipt.json; do
+        [[ -e $r && $r != "$dest/receipt.json" ]] || continue
+        [[ $(jq -r .kernel_release "$r") == "$rel" ]] && keep_modules="still used by ${r%/receipt.json}"
+    done
+    if [[ -z $keep_modules && $(tree_hash "$M") != @TREE_SHA@ ]]; then keep_modules='differs from the qualified tree'; fi
+fi
+
+if [[ -e $state/pending ]]; then
+    # Armed for this trial was refused above, so this pending is from an arm that never wrote
+    # the marker (an interrupted chain step). marker abandon re-checks that under the ESP lock.
+    "$dest/marker" abandon || { echo "$trial is pending and could not be abandoned" >&2; exit 1; }
+fi
+
+# Remove.
+for name in "${units[@]}"; do
+    if [[ -e $U/$name ]]; then systemctl disable "$name"; rm -f -- "$U/$name"; fi
+done
+systemctl daemon-reload
+if [[ -e $E ]]; then rm -f -- "$E"; sync -f "$esp"; fi
+if [[ -e $K ]]; then rm -f -- "$K"; sync -f /boot; fi
+if [[ -z $keep_modules ]]; then rm -rf -- "$M"; echo "Removed $M"; else echo "Kept $M: $keep_modules"; fi
+if [[ -d $state ]]; then
+    if [[ -e $state/started || -e $state/consumed ]]; then
+        id=$(cat "$state/returned" 2>/dev/null || echo unreturned)
+        if [[ ! -e $archive/$id ]]; then
+            install -d -o @GROUP@ -g @GROUP@ "$archive"
+            cp -a "$state" "$archive/$id"
+            rm -f -- "$archive/$id/stage2.bin" "$archive/$id/bundle.sha256"
+            chown -R @GROUP@:@GROUP@ "$archive/$id"
+            echo "Results copied to $archive/$id"
+        fi
+    else
+        echo "$trial never ran; nothing to keep"
+    fi
+    rm -rf -- "$state"
+fi
+rm -rf -- "$dest"
+# The module-cleanup drop-in goes once no installed trial is left to run.
+keep=$U/linux-modules-cleanup.service.d/50-j414c-trials.conf
+if [[ -e $keep ]] && ! compgen -G '/var/lib/j414c-*/run-once' >/dev/null; then
+    if cmp -s "$keep" - <<'KEEP'
+@KEEPCONF@
+KEEP
+    then
+        rm -f -- "$keep"; rmdir --ignore-fail-on-non-empty "${keep%/*}"; systemctl daemon-reload
+        echo "Removed $keep: kernel-modules-hook cleans old module trees again from the next boot"
+    else
+        echo "Kept $keep: it differs from the factory's"
+    fi
+fi
+echo "Retired $trial. The marker and the home are unchanged."

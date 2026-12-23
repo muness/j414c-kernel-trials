@@ -1,0 +1,14 @@
+{
+  "name": "ld958h",
+  "sha256": "9d0859bc6ffd6e43b3d20c62ba7e62d540332c2f19e8387c741681395999ee6f",
+  "size": 4161536,
+  "base": "3cdab7cb4219cf04ab37940f09e052a7eac488cf",
+  "smp_blob": "689abe157344c78c26edfb76d69bc3b2cc0d87e0",
+  "staged_paths": "",
+  "build_tag": "1.0.0b23-g3cdab7cb",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "build_cfg": "qualified plus PACK_LOGS",
+  "note": "the head of aurora-silicon/aura#958 itself (3cdab7cb4219), no local changes; has neither aura#947 nor aura#995"
+}

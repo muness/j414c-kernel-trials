@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=cf7641
+kernel_release=7.4.0-j414c-cf7641-7038bcfa
+boot_id=4a207324-f9ad-437e-8400-ab645117f29e
+error_lines=11
+limit_s=200
+elapsed_s=26
+wall_s=28
+next=rwslp1
+chain=armed

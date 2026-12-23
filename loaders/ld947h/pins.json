@@ -1,0 +1,14 @@
+{
+  "name": "ld947h",
+  "sha256": "477ca668bad867954e245d7517d19abd653c7833fb86d0fafaccb6339a0c4db6",
+  "size": 4161536,
+  "base": "5b3394a212cd813a6ec985403664899ab760d8a5",
+  "smp_blob": "689abe157344c78c26edfb76d69bc3b2cc0d87e0",
+  "staged_paths": "",
+  "build_tag": "1.0.0b23-g5b3394a2",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "build_cfg": "qualified plus PACK_LOGS",
+  "note": "the head of aurora-silicon/aura#947 itself (5b3394a212cd): Aura main d2f83a3e (1.0.0b23) plus its two commits, no local smp.c diagnostic"
+}

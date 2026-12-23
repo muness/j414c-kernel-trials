@@ -1,0 +1,11 @@
+2026-12-23T11:25:34-0500 up=118.82 armed-by=rwmain
+2026-12-23T11:25:56-0500 up=2.98 returned-to-home home=nv7685 release=7.4.0-j414c-sd7700-3aa0f571 from=spent
+2026-12-23T11:25:56-05:00 up=3.29 booted
+2026-12-23T11:25:56-05:00 up=3.30 alarm-armed seconds=220
+2026-12-23T11:25:56-05:00 up=3.38 identity-ok
+2026-12-23T11:25:56-05:00 up=3.50 test-start
+2026-12-23T11:25:58-05:00 up=4.69 test-exit=0
+2026-12-23T11:25:58-05:00 up=4.91 logs-saved
+2026-12-23T11:25:58-0500 up=5.09 chained-next=bt7648
+2026-12-23T11:25:58-05:00 up=5.10 chain-armed=bt7648
+2026-12-23T11:25:58-05:00 up=5.18 reboot-requested

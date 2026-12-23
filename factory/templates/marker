@@ -1,0 +1,342 @@
+#!/usr/bin/python3 -I
+"""One-shot selector marker for trial @TRIAL@: arm | restore | cancel | abandon | home | chain <previous>.
+Generated; do not edit.
+
+Protocol (tested/aura/rust/src/trial.rs, rust/src/chainload.rs; dock05-default/efi/handoff.c):
+aura Stage 1 boots the path an `armed\\n<path>\\n` /aura-try names after rewriting `armed` to
+`spent` in place. Every other content is left alone. The home's hand-off EFI (the recorded home:
+/var/lib/j414c-home/home.json written by factory/promote, else dock05) accepts only the exact
+28-byte `ready\\nm1n1/j414c-<home>.bin\\n`, or a trial's `spent` marker (a trial that never came
+back; factory/home/handoff-trial-return.patch), as permission to arm the home; anything else,
+the home's own `spent` marker included, starts the pinned RC fallback. So: arm writes
+ready(home) -> armed(trial), aura spends it, and restore writes spent(trial) -> ready(home) on the
+trial boot. After a trial that never reached this helper, the hand-off arms the home over
+spent(trial); restore on that home boot only records the return (the home's acknowledgement makes
+its marker ready). Where the hand-off chose the RC instead, restore writes ready(home) there.
+Rewrites are in place and length-preserving: six-character trial names make all states 28 bytes.
+
+Queues: `chain <previous>` runs on the previous queued trial's boot, after its return service
+restored ready(home) and after its logs were saved. It places this trial's root-staged Stage 2
+on the ESP and rewrites ready -> armed(this trial), so the next reboot goes straight into it.
+`abandon` clears a `pending` left by an arm that never reached the marker write.
+
+`home` runs on this trial's own boot when its test is over and the wrapper is about to reboot with
+no next trial armed: it rewrites ready(home) -> armed(home), as the home's hand-off EFI would on
+the next start, after the same check of the home's Stage 2. Aura then boots the home directly, with
+no pass through the boot menu. The home's acknowledgement makes its marker ready, as always; a
+home that does not come up leaves spent(home) and the RC follows."""
+import fcntl, hashlib, json, os, re, stat, subprocess, sys, time
+from pathlib import Path
+name = '@TRIAL@'
+root = '@ROOT@'
+esp = Path(root + '/boot/efi')
+base = Path('@LIB@')
+state = Path('@STATE@')
+proc = Path(root + '/proc')
+# False only in the rehearsal's fake root, which has no mounts to check.
+partcheck = '@PARTCHECK@' == 'True'
+fallback = '7.3.0-7-1-ARCH'
+trial = '@REL@'
+stage_path = 'm1n1/j414c-' + name + '.bin'
+uki_path = Path(root + '/boot/j414c-' + name + '.efi')
+HOME_FILE = Path(root + '/var/lib/j414c-home/home.json')
+DOCK05 = dict(name='dock05', release='7.3.0-j414c-dock05-5b79c388', stage='m1n1/j414c-dock05.bin',
+              stage_sha256='f90fe9c75d9db0399a8e42dbfd01394b9f7ec673b131485baadf4bc77dfeb511',
+              uki='j414c-dock05.efi', uki_sha256='df90492699c9efd0559607b4105440480a9287d29859c0f446c1bdd2dcd7cc8b')
+
+
+def load_home():
+    """The recorded home, or dock05 when nothing was promoted."""
+    if not HOME_FILE.exists():
+        return DOCK05
+    h = json.loads(HOME_FILE.read_text())
+    n = h.get('name', '')
+    if not (re.fullmatch(r'[a-z][a-z0-9]{5}', n) and h.get('stage') == f'm1n1/j414c-{n}.bin' and h.get('uki') == f'j414c-{n}.efi'
+            and all(re.fullmatch(r'[0-9a-f]{64}', h.get(k, '')) for k in ('stage_sha256', 'uki_sha256')) and h.get('release')):
+        raise SystemExit(f'malformed home record {HOME_FILE}')
+    return h
+
+
+home = load_home()
+ready = b'ready\n' + home['stage'].encode() + b'\n'
+armed = b'armed\n' + stage_path.encode() + b'\n'
+spent = b'spent' + armed[5:]
+NAME = re.compile(r'[a-z][a-z0-9]{5}')
+# A trial that has been armed, run, cancelled or abandoned once is never armed again.
+USED = ('pending', 'consumed', 'started', 'cancelled', 'abandoned', 'returned')
+
+
+def require(ok, reason):
+    if not ok:
+        raise SystemExit(reason)
+
+
+def sha(p):
+    with p.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def check(p, h):
+    require(sha(p) == h, str(p) + ' checksum mismatch')
+
+
+def transition(fd, old, new):
+    s = os.fstat(fd)
+    require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_size == len(old) == len(new), 'unexpected marker layout')
+    require(os.pread(fd, 128, 0) == old, 'unexpected marker state')
+    require(os.pwrite(fd, new, 0) == len(new), 'short write')
+    os.fsync(fd)
+    require(os.pread(fd, 128, 0) == new, 'marker readback failed')
+
+
+def restore_from(release, dt_trial, same_boot, current):
+    """The marker state restore may rewrite on this boot, or None. Only the trial boot itself
+    (this trial's release and this trial's Stage 2 in /chosen/aurora,trial; the release alone is
+    shared by device-tree-only trials) or the pinned RC fallback may restore, never the arming boot."""
+    if same_boot:
+        return None
+    if release == trial and dt_trial == stage_path.encode() + b'\0' and current == spent:
+        return spent
+    if release == fallback and current in (spent, armed):
+        # armed: Stage 1 did not take the marker and the RC entry was chosen by hand.
+        return current
+    return None
+
+
+def returned_by_handoff(release, dt_trial, same_boot, current):
+    """True on the home boot the hand-off started over this trial's spent marker: the home's
+    release on the home's own Stage 2, not the arming boot, and a marker that is the home's (spent
+    until its acknowledgement, ready after). The marker is left to that acknowledgement."""
+    return (not same_boot and release == home['release'] and dt_trial == home['stage'].encode() + b'\0'
+            and current in (b'spent' + ready[5:], ready))
+
+
+def home_arm_refusal(c):
+    """Why this trial may not arm the home for the reboot it is about to request, or None. Pure;
+    c holds release, dt (raw /chosen/aurora,trial), boot, returned (this trial's), marker,
+    pending (any trial's pending files, this one's included)."""
+    if c['release'] != trial or c['dt'] != stage_path.encode() + b'\0':
+        return 'not this trial\'s boot'
+    if c['returned'] != c['boot']:
+        return 'this trial did not return the marker on this boot'
+    if c['pending']:
+        return 'a trial is pending'
+    if c['marker'] != ready:
+        return 'the marker is not ready for the home'
+    return None
+
+
+def arm_boot_refusal(c):
+    """Why trials may not be armed (or a stale pending abandoned) from this boot, or None. Pure;
+    c holds release, dt (raw /chosen/aurora,trial), boot, and for the trial dt names: running
+    (its name), running_release (its installed receipt's), running_returned, running_started,
+    running_once (its run-once exists). The recorded home booted through its own Stage 2, or a
+    trial of this harness whose one-shot test
+    has started on this boot and returned the marker (stay mode, finished, or stopped by the
+    operator). The deploy script also checks that its test and alarm units are no longer active."""
+    if c['release'] == home['release'] and c['dt'] == home['stage'].encode() + b'\0':
+        return None
+    if not c['running'] or c['dt'] != f"m1n1/j414c-{c['running']}.bin".encode() + b'\0':
+        return 'the running kernel is neither the home nor a trial of this harness'
+    if c['running'] == name:
+        return 'this trial is the running one'
+    if c['running_release'] != c['release']:
+        return 'the running kernel is not the running trial\'s'
+    if c['running_returned'] != c['boot'] or not c['running_started'] or c['running_once']:
+        return 'the running trial has not returned the marker and started its test on this boot'
+    return None
+
+
+def boot_context(release, boot):
+    dt = proc / 'device-tree/chosen/aurora,trial'
+    raw = dt.read_bytes() if dt.exists() else None
+    m = re.fullmatch(rb'm1n1/j414c-([a-z][a-z0-9]{5})\.bin\0', raw or b'')
+    running = m.group(1).decode() if m else None
+    rstate = Path(root + '/var/lib/j414c-' + (running or 'none'))
+    receipt = json.loads(read(Path(root + '/usr/local/lib/j414c-' + (running or 'none') + '/receipt.json'), '{}'))
+    return dict(release=release, dt=raw, boot=boot, running=running,
+                running_release=receipt.get('kernel_release') if receipt.get('trial') == running else None,
+                running_returned=read(rstate / 'returned'), running_started=(rstate / 'started').exists(),
+                running_once=(rstate / 'run-once').exists())
+
+
+def chain_refusal(c):
+    """Why this trial may not be armed by the previous queued trial, or None. Pure; c holds what
+    main() read: release, dt (raw /chosen/aurora,trial), boot (boot id), marker (current bytes),
+    prev (name), prev_release, prev_returned, prev_identity, prev_next, prev_queue, queue, used
+    (this trial's state files from USED that exist), once (run-once and alarm-once both exist),
+    others_pending (pending files of any trial)."""
+    if not NAME.fullmatch(c['prev'] or '') or c['prev'] == name:
+        return 'bad previous trial'
+    if c['release'] != c['prev_release'] or c['dt'] != f"m1n1/j414c-{c['prev']}.bin".encode() + b'\0':
+        return 'not the previous trial\'s boot'
+    if c['prev_returned'] != c['boot']:
+        return 'the previous trial did not return to the home on this boot'
+    if c['prev_identity'] != 'ok':
+        return 'the previous trial failed its identity check'
+    if c['prev_next'] != name or not c['queue'] or c['prev_queue'] != c['queue']:
+        return 'the previous trial does not name this trial next in the same queue'
+    if c['used'] or not c['once']:
+        return 'this trial has been armed or run before'
+    if c['others_pending']:
+        return 'another trial is pending'
+    if c['marker'] != ready:
+        return 'the marker is not ready for the home'
+    return None
+
+
+def crumb(where, text):
+    with (where / 'breadcrumbs').open('a') as f:
+        f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} up={(proc / "uptime").read_text().split()[0]} {text}\n')
+        f.flush(); os.fsync(f.fileno())
+
+
+def read(p, default=''):
+    try:
+        return p.read_text()
+    except FileNotFoundError:
+        return default
+
+
+def write_synced(p, text):
+    with p.open('x') as f:
+        f.write(text); f.flush(); os.fsync(f.fileno())
+
+
+def place(src, dest, digest):
+    """Copy src to dest through a temporary name on dest's file system; never replaces a file."""
+    require(not dest.exists(), f'{dest} exists')
+    tmp = dest.with_name(f'.j414c-{name}.tmp')
+    if tmp.exists():
+        tmp.unlink()
+    with src.open('rb') as i, tmp.open('xb') as o:
+        while chunk := i.read(1 << 20):
+            o.write(chunk)
+        o.flush(); os.fsync(o.fileno())
+    check(tmp, digest)
+    require(not dest.exists(), f'{dest} exists')
+    os.rename(tmp, dest)
+    d = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+    os.fsync(d); os.close(d)
+    check(dest, digest)
+
+
+def library_intact():
+    """Every installed helper still matches the bundle manifest deploy kept in the state dir."""
+    for line in (state / 'bundle.sha256').read_text().splitlines():
+        digest, path = line.split('  ', 1)
+        if path.startswith('lib/'):
+            check(base / path[4:], digest)
+
+
+def main(mode, prev=None):
+    require(mode in ['arm', 'restore', 'cancel', 'abandon', 'home', 'chain'] and (prev is None) == (mode != 'chain'),
+            'expected arm, restore, cancel, abandon, home or chain <previous trial>')
+    if partcheck:
+        for path, part in [('/boot', '6a216143-dd77-45e6-86e8-a0444b64ace2'), ('/boot/efi', '78c96ef4-9e41-493b-b093-d624abbfb1fc')]:
+            require(subprocess.check_output(['findmnt', '-n', '--mountpoint', path, '-o', 'PARTUUID'], text=True).strip() == part, 'unexpected mount')
+    d = os.open(esp, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fd = os.open('aura-try', os.O_RDWR | os.O_NOFOLLOW, dir_fd=d)
+    pending = state / 'pending'
+    boot = (proc / 'sys/kernel/random/boot_id').read_text()
+    release = (proc / 'sys/kernel/osrelease').read_text().strip()
+    check(esp / 'm1n1/boot.bin', '7b072c84deae6df4b750ea220977aeb87c1325a3acd3320768070adafb571bbe')
+    check(esp / home['stage'], home['stage_sha256'])
+    check(Path(root + '/boot/' + home['uki']), home['uki_sha256'])
+    r = json.loads((base / 'receipt.json').read_text())
+    require(r['trial'] == name and r['kernel_release'] == trial and r['stage_path'] == stage_path, 'receipt is for another trial')
+    others = [p for p in Path(root + '/var/lib').glob('j414c-*/pending') if p != pending]
+    current = os.pread(fd, 128, 0)
+    if mode == 'home':
+        # The home's Stage 2 and UKI were checked against the home record just above.
+        dt = proc / 'device-tree/chosen/aurora,trial'
+        why = home_arm_refusal(dict(release=release, dt=dt.read_bytes() if dt.exists() else None, boot=boot,
+                                    returned=read(state / 'returned'), marker=current,
+                                    pending=others + [pending] * pending.exists()))
+        require(why is None, f'not arming the home: {why}')
+        transition(fd, ready, b'armed' + ready[5:])
+        crumb(state, f'home-armed home={home["name"]}')
+        print(f'Armed the home ({home["name"]}) for the next start.')
+        return
+    if mode == 'arm':
+        why = arm_boot_refusal(boot_context(release, boot))
+        require(why is None, f'not arming from this boot: {why}')
+        require(not pending.exists() and not Path(root + '/var/lib/pacman/db.lck').exists(), 'not ready')
+        require(not others, 'another trial is pending: ' + ' '.join(map(str, others)))
+        require(current == ready, 'the home has not been acknowledged (the marker is not ready for it)')
+        check(esp / stage_path, r['sha256'])
+        check(uki_path, r['uki_sha256'])
+        write_synced(pending, boot)
+        os.sync()
+        transition(fd, ready, armed)
+        print('Verified one-shot ' + name + ' marker. No reboot requested.')
+        return
+    if mode == 'chain':
+        pstate = Path(root + '/var/lib/j414c-' + prev)
+        dt = proc / 'device-tree/chosen/aurora,trial'
+        status = dict(line.split('=', 1) for line in read(pstate / 'status').splitlines() if '=' in line)
+        ctx = dict(release=release, dt=dt.read_bytes() if dt.exists() else None, boot=boot, marker=current, prev=prev,
+                   prev_release=json.loads(read(Path(root + '/usr/local/lib/j414c-' + prev + '/receipt.json'), '{}')).get('kernel_release'),
+                   prev_returned=read(pstate / 'returned'), prev_identity=status.get('identity'),
+                   prev_next=read(pstate / 'next').strip(), prev_queue=read(pstate / 'queue').split()[:1],
+                   queue=read(state / 'queue').split()[:1], used=[u for u in USED if (state / u).exists()],
+                   once=(state / 'run-once').exists() and (state / 'alarm-once').exists(), others_pending=others + [pending] * pending.exists())
+        why = chain_refusal(ctx)
+        require(why is None, f'chain {prev} -> {name} refused: {why}')
+        require(not Path(root + '/var/lib/pacman/db.lck').exists(), 'package transaction')
+        staged = state / 'stage2.bin'
+        check(staged, r['sha256'])
+        check(uki_path, r['uki_sha256'])
+        library_intact()
+        modules = Path(root + '/usr/lib/modules') / trial
+        for line in (base / 'runtime.sha256').read_text().splitlines():
+            digest, path = line.split('  ', 1)
+            check(modules / path, digest)
+        st = os.statvfs(esp)
+        require(st.f_bavail * st.f_frsize >= staged.stat().st_size + r['stage_min_free_bytes'] + r['marker_scratch_bytes'],
+                'not enough free space on the ESP for the next Stage 2')
+        # One shot: the previous trial's pointer to this trial is consumed before anything is placed.
+        os.rename(pstate / 'next', pstate / 'next-taken')
+        place(staged, esp / stage_path, r['sha256'])
+        write_synced(pending, boot)
+        os.sync()
+        transition(fd, ready, armed)
+        staged.unlink()
+        crumb(state, f'armed-by={prev}')
+        crumb(pstate, f'chained-next={name}')
+        print(f'Chained {prev} -> {name}: verified and armed. No reboot requested.')
+        return
+    if mode == 'abandon':
+        require(arm_boot_refusal(boot_context(release, boot)) is None and pending.exists() and current == ready, 'nothing to abandon')
+        pending.rename(state / 'abandoned')
+    elif mode == 'cancel':
+        # The boot that armed it (the home or a finished trial's): the boot id says so.
+        require(read(pending) == boot, 'only cancel before reboot')
+        transition(fd, armed, ready)
+        pending.rename(state / 'cancelled')
+    else:
+        dt = proc / 'device-tree/chosen/aurora,trial'
+        raw = dt.read_bytes() if dt.exists() else None
+        old = restore_from(release, raw, read(pending) == boot, current)
+        by_handoff = old is None and returned_by_handoff(release, raw, read(pending) == boot, current)
+        require(old is not None or by_handoff, 'wrong boot')
+        if old is not None:
+            transition(fd, old, ready)
+        (state / 'returned').write_text(boot)
+        pending.rename(state / 'consumed')
+        os.sync()
+        crumb(state, f'returned-to-home home={home["name"]} release={release} from={"handoff" if by_handoff else old[:5].decode()}')
+    # Reclaim the temporary ESP space only after verifying the return marker.
+    stage = esp / stage_path
+    if stage.exists():
+        check(stage, r['sha256'])
+        stage.unlink(); os.sync()
+    if mode == 'restore' and by_handoff:
+        print(f'The hand-off started the home ({home["name"]}) after this trial did not come back; its acknowledgement makes the marker ready.')
+    else:
+        print(f'Marker is ready for the home ({home["name"]}).')
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:])

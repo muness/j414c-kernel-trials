@@ -1,0 +1,13 @@
+{
+  "name": "ldbase",
+  "sha256": "0c5d9c0c7bf57ecb5e33181fefae628e6823ad3d3edc53c62c09ff601927739e",
+  "size": 3899392,
+  "base": "2cf23900914a36d3f702e3c45540276f77d904d8",
+  "smp_blob": "284c1006a9a514b806a305398bcc8ac267840228",
+  "staged_paths": "src/smp.c ",
+  "build_tag": "1.0.0b19-g2cf23900-dirty",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "note": "qualified source 2cf23900 with its local smp.c, rebuilt with clang; no change of ours"
+}

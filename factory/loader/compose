@@ -1,0 +1,161 @@
+#!/usr/bin/python3 -I
+"""compose <trial>: publish a private, single-use J414c Stage 2 pair in trials/<trial>/prep/pair.
+No boot-volume I/O. Generalizes ave5676/loader/compose. A device-tree-only trial takes the UKI of
+its kernel trial byte for byte under its own name (U-Boot loads /j414c-<trial>.efi by name and
+pins its digest), and its own device tree."""
+import gzip
+import importlib.util
+import json
+import mmap
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE.parent))
+from common import (M2PM, FACTORY, COMPOSER, COMPOSER_SHA, DTB_NAME, DCPS, DOCK_DTB, DOCK_DTB_SHA,
+                    ESP_PARTUUID, BOOT_PARTUUID, STAGE_MIN_FREE, MARKER_SCRATCH, UBOOT_REV,
+                    Trial, require, sha, digest, run, tree_hash, elf_notes)
+
+
+def check_uki(uki, image, rel, notes, cmd_sha):
+    size = uki.stat().st_size
+    require(0 < size < 128 << 20, 'UKI does not fit guarded kernel_addr_r')
+    listing = run('objdump', '-h', uki)
+    require('file format pei-aarch64-little' in listing, 'not AArch64 PE')
+    rows = re.findall(r'^\s*\d+\s+(\S+)\s+([0-9a-fA-F]+)\s+\S+\s+\S+\s+([0-9a-fA-F]+)\s+', listing, re.M)
+    sections = {n: (int(o, 16), int(s, 16)) for n, s, o in rows}
+    require(len(sections) == len(rows) and not any(n == '.profile' or n.startswith('.dtb') for n in sections),
+            'unexpected UKI profile or embedded DTB')
+    require({'.initrd', '.linux', '.cmdline', '.uname'} <= sections.keys(), 'incomplete UKI')
+    image_sha = sha(image)
+    with uki.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        def section(name):
+            o, n = sections[name]
+            require(n and o + n <= len(mm), 'empty or truncated ' + name)
+            return memoryview(mm)[o:o+n]
+        with section('.initrd') as initrd:
+            initrd_sha = digest(initrd)
+        with section('.linux') as kernel:
+            require(digest(kernel) == image_sha, 'UKI kernel differs from standalone Image')
+            off, length = sections['.linux']
+            pos = mm.find(notes, off, off + length)
+            require(pos >= 0 and mm.find(notes, pos + 1, off + length) < 0,
+                    'vmlinux build notes do not identify exactly this embedded Image')
+        with section('.cmdline') as cmdline:
+            require(digest(cmdline) == cmd_sha, 'command line differs from reviewed stock-root arguments')
+        with section('.uname') as uname:
+            require(bytes(uname).rstrip(b'\0\n') == rel.encode(), 'unexpected UKI release')
+        return digest(mm), size, image_sha, initrd_sha
+
+
+def main():
+    require(len(sys.argv) == 2 and os.geteuid() != 0, 'usage: compose <trial>, unprivileged')
+    os.umask(0o077)
+    t = Trial(sys.argv[1])
+    loader = t.prep / 'loader'
+    dest = t.prep / 'pair'
+    require(not dest.exists(), 'pair already exists; not overwriting it')
+    uboot = loader / 'uboot-build/u-boot-nodtb.bin'
+    marker = t.prep / 'lib/marker'
+    require(marker.is_file(), 'render the boot-time files first')
+    # The qualified Aura, or the registered one a loader trial names (trials/<trial>/loader).
+    require(sha(t.aura) == t.aura_sha and sha(COMPOSER) == COMPOSER_SHA, 'unreviewed loader input')
+    require(sha(DOCK_DTB) == DOCK_DTB_SHA, 'dock05 reference DTB changed')
+    rel = t.release
+    tree = t.tree(t.commit)
+
+    # Kernel evidence: the kernel trial's qualification manifest.
+    manifest = t.kprep / 'SHA256SUMS'
+    subprocess.run(['sha256sum', '--strict', '--check', '--status', manifest.relative_to(M2PM)], cwd=M2PM, check=True)
+    evidence = manifest.read_text().splitlines()
+    kuki = t.kprep / 'uki' / t.kefi
+    uki = t.prep / 'uki' / t.efi
+    if t.dt_only:
+        # Same kernel, initrd and modules: the base's qualified UKI, identical bytes, this trial's name.
+        if t.variant:
+            require(sha(t.dtb) == sha(t.out / DTB_NAME), "a variant must carry its kernel trial's device tree")
+        else:
+            changed = run('git', '-C', t.source(), 'diff', '--name-only', t.kcommit, t.commit).splitlines()
+            require(changed and all(p.startswith('arch/arm64/boot/dts/') for p in changed), 'not a device-tree-only change')
+            require(subprocess.run(['git', '-C', t.source(), 'merge-base', '--is-ancestor', t.kcommit, t.commit]).returncode == 0,
+                    'trial commit does not descend from its kernel trial')
+            require(sha(t.dtb) != sha(t.out / DTB_NAME), 'device tree identical to the kernel trial')
+        kr = t.kernel_receipt()
+        require(kr['kernel_release'] == rel and sha(kuki) == kr['uki_sha256'], 'kernel trial bundle differs from its UKI')
+        require(not uki.exists(), 'UKI already adopted')
+        uki.parent.mkdir(mode=0o700)
+        shutil.copyfile(kuki, uki)
+        if t.variant:
+            print('Variant of', t.kernel, 'at its commit: same kernel and device tree')
+            subprocess.run([FACTORY / 'qualify-dtb.py', DOCK_DTB, t.dtb], check=True)
+        else:
+            print('Changed paths against', t.kernel, *changed)
+            subprocess.run([FACTORY / 'qualify-dtb.py', DOCK_DTB, t.dtb, t.out / DTB_NAME], check=True)
+    else:
+        require(uki.resolve() == kuki.resolve(), 'kernel trial UKI path')
+        subprocess.run([FACTORY / 'qualify-dtb.py', DOCK_DTB, t.dtb], check=True)
+    dtb = t.dtb
+    require(run('fdtget', dtb, '/', 'compatible').split()[0] == 'apple,j414c', 'wrong machine tree')
+    props = run('fdtget', '-p', dtb, '/chosen').splitlines()
+    live_only = {'aurora,s2r-mailbox', 'aurora,s2r-unavailable', 'aurora,j414c-uki-sha256', 'aurora,trial',
+                 'aurora,j414c-selector', 'asahi,efi-system-partition', 'asahi,m1n1-stage1-version', 'asahi,os-fw-version'}
+    require(not live_only.intersection(props) and 'aurora,boot-security' not in run('fdtget', '-l', dtb, '/chosen').splitlines(),
+            'static DTB must not fake runtime handoff or measurements')
+    node = '/soc/sleep-controller@28e080000'
+    require(run('fdtget', dtb, node, 'status') == 'okay' and run('fdtget', '-t', 'bx', dtb, node, 'apple,sleep-tested') == '',
+            'incorrect default-tested sleep node')
+    require(run('fdtget', dtb, node, 'compatible').split()[0] == 'apple,t6021-sleep', 'wrong sleep controller')
+    for addr in DCPS:
+        path = f'/soc/dcp@{addr:x}'
+        reg = [int(cell, 16) for cell in run('fdtget', '-t', 'x', dtb, path, 'reg').split()]
+        compat = 'apple,t6020-dcp' if addr == 0x389c00000 else 'apple,t6020-dcpext'
+        require(reg[:2] == [addr >> 32, addr & 0xffffffff] and run('fdtget', dtb, path, 'compatible').split()[0] == compat and
+                run('fdtget', '-d', 'okay', dtb, path, 'status') == 'okay', 'wrong or disabled ' + path)
+
+    kernel_notes = elf_notes(t.vmlinux, '.notes')
+    uki_sha, size, image_sha, initrd_sha = check_uki(uki, t.image, rel, kernel_notes, t.cmdline_sha)
+    moddir = t.modules
+    module_notes = elf_notes(moddir / 'kernel/drivers/gpu/drm/apple/appledrm.ko', '.note.gnu.build-id')
+    checks = [(kuki, uki_sha), (moddir / 'vmlinuz', image_sha), (t.kprep / 'uki/initrd.img', initrd_sha)]
+    if not t.dt_only:
+        checks.append((moddir / 'dtbs' / DTB_NAME, sha(dtb)))
+    for path, value in checks:
+        require(evidence.count(f'{value}  {path.relative_to(M2PM)}') == 1, 'kernel evidence differs: ' + str(path))
+    tree_sum = tree_hash(moddir)
+    variables = f'chosen.aurora,j414c-uki-sha256={uki_sha}\n'.encode('ascii')
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location('aura_stage2', COMPOSER)
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    data, report = mod.compose(t.aura, [dtb], uboot, t.commit, variables)
+    off = t.aura.stat().st_size + dtb.stat().st_size
+    require(data.endswith(variables) and gzip.decompress(data[off:-len(variables)]) == uboot.read_bytes(),
+            'guarded loader/variables framing mismatch')
+    report.update(board='apple,j414c', firmware='13.5', trial=t.name, kernel_trial=t.kernel, device_tree_only=t.dt_only,
+                  kernel_release=rel, source_tree=tree, port_commit=t.commit, kernel_image_commit=t.kcommit,
+                  kernel_notes_sha256=digest(kernel_notes), appledrm_build_note_sha256=digest(module_notes),
+                  dtb_sha256=sha(dtb), stage_path=t.stage_path, stage_filesystem='vfat', stage_partuuid=ESP_PARTUUID,
+                  stage_min_free_bytes=STAGE_MIN_FREE, marker_scratch_bytes=MARKER_SCRATCH, root_helper_sha256=sha(marker),
+                  uki_path=t.efi, uki_sha256=uki_sha, uki_size=size, uki_filesystem='ext4', uki_partuuid=BOOT_PARTUUID,
+                  kernel_image_sha256=image_sha, initrd_sha256=initrd_sha, cmdline_section_sha256=t.cmdline_sha,
+                  module_tree_sha256=tree_sum, qualification_manifest=str(manifest.relative_to(M2PM)),
+                  qualification_manifest_sha256=sha(manifest), aura_base=t.aura_base, aura_smp_blob=t.aura_smp_blob,
+                  loader=t.loader, uboot_base=UBOOT_REV, bootcmd_sha256=sha(loader / 'bootcmd'))
+    with tempfile.TemporaryDirectory(dir=t.prep) as tmp:
+        p = Path(tmp) / 'pair'; p.mkdir(); stage = p / Path(t.stage_path).name
+        stage.write_bytes(data)
+        require(sha(stage) == report['sha256'] and stage.stat().st_size == report['size'], 'staged image does not match receipt')
+        for state in ('armed', 'spent'):
+            (p / state).write_text(f'{state}\n{t.stage_path}\n', encoding='ascii')
+        (p / 'receipt.json').write_text(json.dumps(report, indent=2) + '\n')
+        p.rename(dest)
+    print(dest / 'receipt.json')
+
+
+if __name__ == '__main__':
+    main()

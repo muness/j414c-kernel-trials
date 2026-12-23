@@ -1,0 +1,53 @@
+#!/usr/bin/bash
+# register <name> <aura checkout> <note>: build an Aura for loader trials and record it as
+# loaders/<name>/{aura.bin,pins.json}. A trial boots it only when trials/<trial>/loader names it;
+# factory/queue then announces the loader trial before its prompt.
+#
+# Builds the checkout as it stands (HEAD plus staged changes; unstaged or untracked source changes
+# are refused) with clang and the configuration of the qualified build (RELEASE, CHAINLOADING,
+# ESP_STAGE2), twice from a clean build directory, and requires identical bytes. The qualified
+# Aura itself was built with GCC and does not rebuild byte for byte, so a registered loader is a
+# different binary even from unchanged source: boot it once as a baseline before one that changes
+# anything. Unprivileged; no boot-volume I/O. A registered name is never rebuilt or replaced.
+set -euo pipefail
+export LC_ALL=C
+here=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$(dirname "$here")"); base_dir=$(dirname "$m2pm")
+name=${1:?usage: register <name> <aura checkout> <note>}; src=$(realpath -e "${2:?usage: register <name> <aura checkout> <note>}"); note=${3:?a one-line note saying what this loader changes}
+[[ $name =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 && $# == 3 && $note != *$'\n'* ]] || { sed -n '2,12p' "$0" >&2; exit 2; }
+dest=$m2pm/loaders/$name
+[[ ! -e $dest ]] || { echo "loaders/$name exists; choose another name" >&2; exit 1; }
+git -C "$src" rev-parse --git-dir >/dev/null
+git -C "$src" diff --quiet || { echo 'unstaged changes in the checkout; stage or drop them' >&2; exit 1; }
+[[ -z $(git -C "$src" status --porcelain --untracked-files=normal | grep '^??' || true) ]] || { echo 'untracked files in the checkout' >&2; exit 1; }
+commit=$(git -C "$src" rev-parse HEAD)
+smp=$(git -C "$src" hash-object src/smp.c)
+staged=$(git -C "$src" diff --cached --name-only | tr '\n' ' ')
+work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
+build() { # build <n>: clean build, prints the sha256
+    rm -rf -- "$src/build"
+    (cd "$src" && RUSTUP_TOOLCHAIN=1.99.0 make -s -j"$(nproc)" USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1 build/aura.bin) >"$work/build.$1.log" 2>&1 ||
+        { tail -20 "$work/build.$1.log" >&2; echo "build $1 failed" >&2; return 1; }
+    sha256sum "$src/build/aura.bin" | cut -d' ' -f1
+}
+first=$(build 1); cp "$src/build/aura.bin" "$work/aura.bin"
+second=$(build 2)
+[[ $first == "$second" ]] || { echo "two clean builds differ ($first, $second); not registered" >&2; exit 1; }
+# The same build switches as the qualified Aura. Aura main (1.0.0b23) adds exactly one, PACK_LOGS,
+# on by default: a loader from main is accepted with it and nothing else, and says so in its pins.
+cfg=qualified
+if ! cmp -s "$src/build/build_cfg.h" "$base_dir/tested/aura/build/build_cfg.h"; then
+    cmp -s <(grep -vx '#define PACK_LOGS' "$src/build/build_cfg.h") "$base_dir/tested/aura/build/build_cfg.h" &&
+        [[ $(grep -cx '#define PACK_LOGS' "$src/build/build_cfg.h") == 1 ]] ||
+        { diff "$base_dir/tested/aura/build/build_cfg.h" "$src/build/build_cfg.h" >&2 || true; echo 'build configuration differs from the qualified build' >&2; exit 1; }
+    cfg='qualified plus PACK_LOGS'
+fi
+tag=$(sed -n 's/^#define BUILD_TAG "\(.*\)"$/\1/p' "$src/build/build_tag.h")
+rm -rf -- "$src/build"
+mkdir -p "$dest"
+install -m644 "$work/aura.bin" "$dest/aura.bin"
+jq -n --arg name "$name" --arg sha "$first" --arg base "$commit" --arg smp "$smp" --arg staged "$staged" --arg tag "$tag" --arg note "$note" \
+    --arg cc "$(clang --version | head -1)" --arg rustc "$(rustc +1.99.0 --version)" --arg size "$(stat -c %s "$dest/aura.bin")" --arg cfg "$cfg" \
+    '{name: $name, sha256: $sha, size: ($size | tonumber), base: $base, smp_blob: $smp, staged_paths: $staged, build_tag: $tag,
+      compiler: $cc, rustc: $rustc, flags: "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1", build_cfg: $cfg, note: $note}' >"$dest/pins.json"
+echo "$first  $dest/aura.bin" | sha256sum -c --quiet
+cat "$dest/pins.json"

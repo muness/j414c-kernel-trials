@@ -1,0 +1,47 @@
+{
+ "trial": "wfnap2",
+ "kernel": "7.4.0-j414c-wf7652-6f2e637d",
+ "probes": {
+  "wifi_nap": {
+   "completed": true,
+   "effect": true,
+   "rounds": [
+    {
+     "frames_per_s": 4.3,
+     "quiet_s": 19,
+     "pm2_sleep_ret_writes": [
+      20,
+      10
+     ],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "6.493/31.994/179.889/37.931"
+    },
+    {
+     "frames_per_s": 4.1,
+     "quiet_s": 19,
+     "pm2_sleep_ret_writes": [
+      20,
+      10
+     ],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "3.879/18.327/92.070/17.177"
+    }
+   ],
+   "all_pm2_sleep_ret_writes": [
+    200,
+    20,
+    10,
+    200,
+    20,
+    10
+   ],
+   "took_s": 60.1
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

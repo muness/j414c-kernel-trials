@@ -1,0 +1,1 @@
+root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@ zswap.enabled=0 rootfstype=btrfs user4k=on rd.luks=0 loglevel=7 systemd.show_status=true

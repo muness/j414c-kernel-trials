@@ -1,0 +1,35 @@
+{
+ "trial": "rwslp1",
+ "kernel": "7.4.0-j414c-rwmain-9f68cf94",
+ "probes": {
+  "bt_sleep": {
+   "completed": true,
+   "effect": false,
+   "paired": 0,
+   "off": {
+    "rtcwake_exit": 0,
+    "slept": 1,
+    "bluetooth_asleep_in": [
+     "D0"
+    ],
+    "bluetooth_errors": 0
+   },
+   "on": {
+    "rtcwake_exit": 0,
+    "slept": 1,
+    "bluetooth_asleep_in": [
+     "D0"
+    ],
+    "bluetooth_errors": 0
+   },
+   "devices_seen_after": 5,
+   "took_s": 31.1
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

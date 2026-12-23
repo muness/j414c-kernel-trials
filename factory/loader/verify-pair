@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+"""verify-pair <trial>: independently verify the final Stage 2 bytes, UKI and private receipt.
+No boot-volume I/O. Generalizes ave5676/loader/verify-pair."""
+import gzip
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common import (M2PM, DTB_NAME, ESP_PARTUUID, BOOT_PARTUUID, STAGE_MIN_FREE, MARKER_SCRATCH,
+                    UBOOT_REV, PREDECESSOR, PREDECESSOR_PINS, TOKEN, Trial, sha, digest,
+                    tree_hash, camera_admit)
+
+
+def check(ok, why):
+    if not ok:
+        raise SystemExit('STOP: ' + why)
+
+
+check(len(sys.argv) == 2 and os.geteuid() != 0, 'usage: verify-pair <trial>, unprivileged')
+t = Trial(sys.argv[1])
+L = t.prep / 'loader'
+P = t.prep / 'pair'
+r = json.loads((P / 'receipt.json').read_bytes())
+stage = t.stage_path
+uki = t.prep / 'uki' / t.efi
+head, rel = t.commit, t.release
+check(re.fullmatch(r'[0-9a-f]{40}', head) is not None, 'incorrect source stamp')
+check(r['port_commit'] == head and r['kernel_commit'] == head and r['source_tree'] == t.tree(head), 'source tree differs')
+check(r['kernel_image_commit'] == t.kcommit and r['kernel_trial'] == t.kernel and r['trial'] == t.name and
+      r['device_tree_only'] == t.dt_only, 'wrong trial lineage')
+check((r['kernel_release'], r['stage_path'], r['uki_path']) == (rel, stage, t.efi), 'wrong release/pair')
+check((r['schema'], r['aura_base'], r['aura_smp_blob'], r['loader'], r['uboot_base']) ==
+      (1, t.aura_base, t.aura_smp_blob, t.loader, UBOOT_REV), 'wrong loader provenance')
+check((r['stage_min_free_bytes'], r['marker_scratch_bytes']) == (STAGE_MIN_FREE, MARKER_SCRATCH), 'wrong ESP headroom')
+check(sha(t.prep / 'lib/marker') == r['root_helper_sha256'], 'attended helper differs')
+check((r['board'], r['firmware'], r['stage_filesystem'], r['stage_partuuid'], r['uki_filesystem'], r['uki_partuuid']) ==
+      ('apple,j414c', '13.5', 'vfat', ESP_PARTUUID, 'ext4', BOOT_PARTUUID), 'wrong boot location')
+check((P / 'armed').read_bytes() == f'armed\n{stage}\n'.encode() and (P / 'spent').read_bytes() == f'spent\n{stage}\n'.encode(), 'wrong marker bytes')
+check(len((P / 'armed').read_bytes()) == len(b'ready\nm1n1/j414c-dock05.bin\n'), 'marker cannot be rewritten in place')
+check(sha(uki) == r['uki_sha256'] and uki.stat().st_size == r['uki_size'] < 128 << 20, 'wrong UKI')
+check(sha(t.modules / 'vmlinuz') == r['kernel_image_sha256'] and sha(t.kprep / 'uki/initrd.img') == r['initrd_sha256'], 'wrong UKI constituents')
+manifest = t.kprep / 'SHA256SUMS'
+check(sha(manifest) == r['qualification_manifest_sha256'] and r['qualification_manifest'] == str(manifest.relative_to(M2PM)), 'qualification manifest changed')
+subprocess.run(['sha256sum', '--strict', '--check', '--status', manifest.relative_to(M2PM)], cwd=M2PM, check=True)
+if t.dt_only:
+    kr = t.kernel_receipt()
+    for key in ('uki_sha256', 'kernel_image_sha256', 'initrd_sha256', 'module_tree_sha256', 'kernel_notes_sha256', 'appledrm_build_note_sha256'):
+        check(kr[key] == r[key], 'kernel identity differs from the kernel trial: ' + key)
+    # A variant carries its kernel trial's device tree; a device-tree-only trial must change it.
+    check((kr['dtb_sha256'] == r['dtb_sha256']) == t.variant, 'device tree does not fit the trial kind')
+# The U-Boot is the pinned dock04 build with exactly three filename tokens changed.
+new = f'j414c-{t.name}.'.encode()
+for name, pin in PREDECESSOR_PINS.items():
+    before = (PREDECESSOR / name).read_bytes()
+    check(digest(before) == pin and (L / name).read_bytes() == before.replace(TOKEN, new), 'not a filename-only loader: ' + name)
+check(sha(L / 'bootcmd') == r['bootcmd_sha256'], 'wrong boot guard')
+with (P / Path(stage).name).open('rb') as f:
+    check(hashlib.file_digest(f, 'sha256').hexdigest() == r['sha256'] and f.seek(0, 2) == r['size'], 'wrong stage file'); f.seek(0)
+    check([p['kind'] for p in r['parts']] == ['aura', 'dtb', 'uboot-gzip'], 'wrong stage layout')
+    check(r['parts'][1]['name'] == DTB_NAME and r['parts'][1]['sha256'] == r['dtb_sha256'] == sha(t.dtb), 'wrong device tree')
+    pins = [t.aura_sha, sha(t.dtb), sha(L / 'uboot-build/u-boot-nodtb.bin')]
+    for part, pin in zip(r['parts'], pins):
+        check(part['offset'] == f.tell(), 'overlap or gap in stage'); data = f.read(part['size'])
+        check(len(data) == part['size'] and digest(data) == part['sha256'], 'stage part differs')
+        if part['kind'] == 'uboot-gzip':
+            data = gzip.decompress(data)
+            check(part['raw_sha256'] == pin and data.count(b'bootcmd=' + (L / 'bootcmd').read_bytes().rstrip(b'\n') + b'\0') == 1, 'compiled bootcmd differs')
+        check(digest(data) == pin, 'unreviewed loader component')
+    variables = f.read()
+    check(variables == f"chosen.aurora,j414c-uki-sha256={r['uki_sha256']}\n".encode() and digest(variables) == r['variables_sha256'], 'wrong appended UKI pin')
+kernel_notes = subprocess.check_output(['objcopy', '-O', 'binary', '-j', '.notes', t.vmlinux, '/dev/stdout'])
+module_note = subprocess.check_output(['objcopy', '-O', 'binary', '-j', '.note.gnu.build-id',
+                                       t.modules / 'kernel/drivers/gpu/drm/apple/appledrm.ko', '/dev/stdout'])
+check(len(module_note) == 36 and b'GNU\0' in kernel_notes and digest(kernel_notes) == r['kernel_notes_sha256'] and
+      digest(module_note) == r['appledrm_build_note_sha256'], 'runtime notes differ')
+listing = subprocess.check_output(['objdump', '-h', uki], text=True)
+rows = re.findall(r'^\s*\d+\s+(\S+)\s+([\da-f]+)\s+\S+\s+\S+\s+([\da-f]+)\s+', listing, re.M)
+sections = {n: (int(off, 16), int(size, 16)) for n, size, off in rows}
+check('file format pei-aarch64-little' in listing and len(rows) == len(sections) and
+      not any(n.startswith('.dtb') or n == '.profile' for n in sections), 'incorrect UKI format')
+with uki.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+    for name, expected in (('.linux', r['kernel_image_sha256']), ('.initrd', r['initrd_sha256']), ('.cmdline', t.cmdline_sha)):
+        pos, size = sections[name]
+        with memoryview(mm)[pos:pos+size] as part:
+            check(0 < size == len(part) and digest(part) == expected, 'different embedded ' + name)
+        if name == '.linux':
+            check(mm.find(kernel_notes, pos, pos+size) >= 0, 'runtime notes not in embedded kernel')
+        if name == '.cmdline':
+            check(r['cmdline_section_sha256'] == expected, 'command line receipt differs')
+    pos, size = sections['.uname']; check(mm[pos:pos+size].rstrip(b'\n\0') == rel.encode(), 'embedded release differs')
+check(tree_hash(t.modules) == r['module_tree_sha256'], 'qualified module tree differs')
+with tempfile.TemporaryDirectory(prefix='.camera.', dir=t.prep) as td:
+    camera_admit(t, Path(td))
+print('Verified qualified UKI sections, runtime notes, module tree, stage offsets, filename-only guarded U-Boot, trial device tree and appended UKI pin.')
+for p in (P / 'receipt.json', P / Path(stage).name, uki, t.prep / 'lib/marker'):
+    print(sha(p), p.relative_to(M2PM))

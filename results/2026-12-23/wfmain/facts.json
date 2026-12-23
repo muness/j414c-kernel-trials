@@ -1,0 +1,94 @@
+{
+ "trial": "wfmain",
+ "kernel": "7.4.0-j414c-rwmain-9f68cf94",
+ "probes": {
+  "wifi_nap": {
+   "completed": true,
+   "effect": false,
+   "rounds": [
+    {
+     "frames_per_s": 10.5,
+     "quiet_s": 11,
+     "pm2_sleep_ret_writes": [],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "2.766/15.481/75.557/16.030"
+    },
+    {
+     "frames_per_s": 11.1,
+     "quiet_s": 3,
+     "pm2_sleep_ret_writes": [],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "3.321/16.588/68.995/16.518"
+    }
+   ],
+   "all_pm2_sleep_ret_writes": [],
+   "took_s": 52.8
+  },
+  "wifi_idle": {
+   "completed": true,
+   "effect": false,
+   "frames_per_s": 2.2,
+   "seconds": 30,
+   "quiet_s": 8,
+   "bcn_li_bcn_writes": 4,
+   "bcn_li_bcn_ever": 7,
+   "bcn_li_dtim_writes": 4,
+   "bcn_li_dtim_ever": 7,
+   "pm2_bcn_sleep_ret_writes": 4,
+   "pm2_bcn_sleep_ret_ever": 7,
+   "took_s": 48.5
+  },
+  "irq": {
+   "completed": true,
+   "effect": false,
+   "irq": "182 brcmf_pcie_intr",
+   "chip": "PCI-MSI-0000:01:00.0",
+   "default": {
+    "effective": "0-11",
+    "thread_allowed": "0-11",
+    "thread_on": {
+     "6": 50
+    },
+    "fired": 447
+   },
+   "asked_0-3": {
+    "effective": "0-11",
+    "thread_allowed": "0-11",
+    "thread_on": {
+     "6": 50
+    },
+    "fired": 398
+   },
+   "took_s": 6.0
+  },
+  "bt_off": {
+   "completed": true,
+   "effect": false,
+   "ready": true,
+   "on": 10,
+   "off": 10,
+   "d3hot": 0,
+   "while_off": {
+    "power_state": "D0",
+    "runtime_status": "active",
+    "control": "on",
+    "suspended_ms": 0
+   },
+   "on_after": true,
+   "while_on": {
+    "power_state": "D0",
+    "runtime_status": "active",
+    "control": "on",
+    "suspended_ms": 0
+   },
+   "devices_seen": 10,
+   "took_s": 13.1
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

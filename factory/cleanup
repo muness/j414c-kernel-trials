@@ -1,0 +1,84 @@
+#!/usr/bin/bash
+# shellcheck disable=SC2016 # the root script is literal text, expanded by the root shell
+# factory/cleanup: one polkit prompt that retires every installed trial with the same digest
+# checks as its trials/<t>/retire (results are copied to trials/<t>/results/<boot id> first).
+# Refuses while the marker is armed (a queue waiting for its reboot: factory/queue --cancel).
+# Also removes /usr/lib/modules/.old/<release> copies that kernel-modules-hook's cleanup left of
+# our trial releases (only releases named in trials/*/release), and the factory's
+# linux-modules-cleanup drop-in once no installed trial is left to run.
+# A trial whose installed receipt differs from its current bundle (re-prepared after it was
+# installed) is skipped: its generated retire no longer matches what is installed.
+# factory/cleanup --print prints the root script instead of running it; --steps prints only the
+# retire steps, for factory/queue --cleanup to run in the same prompt as a new queue.
+# Never reboots. Run as your user on the home, or on a trial boot whose test is over (stay mode or
+# stopped by the operator): the running trial is skipped; it can be retired from a later boot.
+# A trial the operator stopped (results, no status) is retired like a finished one once it is not
+# the running trial: its results are copied to trials/<t>/results/<boot id> as usual.
+set -euo pipefail
+export LC_ALL=C
+factory=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$factory")
+print=
+case ${1-} in --print) print=1; shift ;; --steps) print=steps; shift ;; esac
+[[ $EUID != 0 && $# == 0 ]] || { sed -n '3,17p' "$0" >&2; exit 2; }
+# shellcheck source=SCRIPTDIR/templates/settled.sh
+source "$factory/templates/settled.sh"
+export SETTLED_ROOT=${CLEANUP_ROOT-}
+running=$(settled_boot) || { echo 'Run on the home or on the boot of a trial whose test is over' >&2; exit 1; }
+home_record
+trials=() skipped=()
+# CLEANUP_ROOT (rehearse only): list installed trials and read the home record in a fake root.
+for lib in "${CLEANUP_ROOT-}"/usr/local/lib/j414c-*/; do
+    lib=${lib%/}; t=${lib##*/j414c-}
+    [[ $t =~ ^[a-z][a-z0-9]{5}$ && -r $lib/receipt.json && $(jq -r '.trial // empty' "$lib/receipt.json") == "$t" ]] || continue
+    if [[ $t == "$running" ]]; then echo "Skipping $t: it is the running trial (retire it from a later boot)" >&2; continue; fi
+    if [[ $t == "$HOME_NAME" ]]; then echo "Skipping $t: it is the recorded home" >&2; continue; fi
+    if [[ -s $m2pm/trials/$t/retire ]] && cmp -s "$lib/receipt.json" "$m2pm/trials/$t/bundle/lib/receipt.json"; then
+        trials+=("$t")
+    else
+        skipped+=("$t")
+    fi
+done
+for t in "${skipped[@]}"; do echo "Skipping $t: its installed receipt is not the current bundle's; remove it by hand" >&2; done
+leftovers=()
+for p in /boot/j414c-av5676.efi /usr/lib/modules/7.3.0-j414c-av5676-4e89483d /usr/local/lib/j414c-av5676 /var/lib/j414c-av5676 \
+         /etc/systemd/system/j414c-av5676-return.service /etc/systemd/system/j414c-av5676-test.service; do
+    [[ -e $p ]] && leftovers+=("$p")
+done
+if ((${#leftovers[@]})); then
+    echo "Stale av5676 leftovers (not touched; to remove them yourself):" >&2
+    echo "  sudo systemctl disable j414c-av5676-return.service j414c-av5676-test.service; sudo rm -rf ${leftovers[*]}; sudo systemctl daemon-reload" >&2
+fi
+olds=()
+for f in "$m2pm"/trials/*/release; do
+    rel=$(<"$f")
+    [[ $rel =~ ^[0-9.]+-j414c-[a-z][a-z0-9]{5}-[0-9a-f]{8}$ && $rel != 7.3.0-j414c-dock05-5b79c388 && $rel != "$HOME_REL" ]] || continue
+    [[ -d /usr/lib/modules/.old/$rel && ! -L /usr/lib/modules/.old/$rel ]] && olds+=("$rel")
+done
+mapfile -t olds < <(printf '%s\n' "${olds[@]}" | sort -u | sed '/^$/d')
+keep=/etc/systemd/system/linux-modules-cleanup.service.d/50-j414c-trials.conf
+if ((${#trials[@]} == 0 && ${#olds[@]} == 0)) && [[ ! -e $keep ]]; then echo 'Nothing to clean up.' >&2; [[ $print == steps ]] || exit 0; fi
+preamble='set -uo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+'$(<"$factory/templates/settled.sh")'
+[[ $EUID == 0 ]] && home_record && running=$(settled_boot) || { echo "Run on the home or on the boot of a trial whose test is over" >&2; exit 1; }
+printf '"'"'ready\n%s\n'"'"' "$HOME_STAGE" | cmp -s - /boot/efi/aura-try || { echo "The marker is not ready for the home ($HOME_NAME) (an armed queue?); nothing removed. factory/queue --cancel first." >&2; exit 1; }
+'
+script='failed=0
+'
+for t in "${trials[@]}"; do
+    printf -v step '/usr/bin/bash -c %q retire || { echo "retire %s FAILED"; failed=1; }\n' "$(<"$m2pm/trials/$t/retire")" "$t"
+    script+="echo '== retire $t'"$'\n'"if [[ \$running == $t ]]; then echo 'Skipping $t: it is the running trial'; else"$'\n'$step"fi"$'\n'
+done
+for rel in "${olds[@]}"; do
+    script+="d=/usr/lib/modules/.old/$rel; if [[ -d \$d && ! -L \$d ]]; then rm -rf -- \"\$d\"; echo \"Removed \$d\"; fi"$'\n'
+done
+printf -v step 'if [[ -e %q ]] && ! compgen -G "/var/lib/j414c-*/run-once" >/dev/null; then\n    if printf %%s %q | cmp -s - %q; then rm -f -- %q; rmdir --ignore-fail-on-non-empty %q; systemctl daemon-reload; echo "Removed %s"; else echo "Kept %s: it differs from the factory\x27s"; fi\nfi\n' \
+    "$keep" "$(<"$factory/templates/modules-keep.conf")"$'\n' "$keep" "$keep" "${keep%/*}" "$keep" "$keep"
+script+=$step
+echo "Retiring: ${trials[*]:-none}; removing .old copies: ${olds[*]:-none}" >&2
+if [[ $print == steps ]]; then printf '%s' "$script"; exit 0; fi
+script=$preamble$script'exit $failed'$'\n'
+if [[ -n $print ]]; then printf '%s' "$script"; exit 0; fi
+# shellcheck source=SCRIPTDIR/as-root.sh
+source "$factory/as-root.sh"
+as_root "Remove the finished J414c trials ${trials[*]}" "$script"

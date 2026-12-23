@@ -1,0 +1,144 @@
+#!/usr/bin/bash
+# shellcheck disable=SC2016 # root script fragments are literal text, expanded by the root shell
+# factory/promote <trial>                make the running, settled trial the recorded home, in place
+#                                        of the one recorded now (one prompt)
+# factory/promote <trial> --cleanup --queue <t...>
+#                                        the same, then retire finished trials and queue <t...>, in
+#                                        the same prompt; any failure stops before the queue is armed
+# --print before any of these prints the root script instead of running it.
+# --rehearse-root <dir> renders the root script against a fake root with stub commands (rehearse).
+#
+# A plain reboot then boots the home through its own hand-off EFI (dock05-default/efi/handoff.c
+# with only the target constants changed, TCG-tested), every trial returns to it, and a home boot
+# is marked ready only after the home acknowledgement saw a healthy desktop; otherwise the next
+# start goes to the pinned RC. The replaced home keeps its boot files, which nothing boots any
+# more, until factory/remove-kernel <old home>. Never reboots. Run as your user.
+set -euo pipefail
+shopt -u patsub_replacement 2>/dev/null || true   # "&" in rendered values stays literal
+export LC_ALL=C
+factory=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$factory")
+print='' clean='' root='' queue=()
+args=()
+while (($#)); do
+    case $1 in
+        --print) print=1 ;;
+        --cleanup) clean=1 ;;
+        --rehearse-root) root=$(realpath "$2"); shift ;;
+        --queue) shift; queue=("$@"); break ;;
+        -*) sed -n '3,9p' "$0" >&2; exit 2 ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+[[ $EUID != 0 ]] || { echo 'run as your user' >&2; exit 2; }
+render() { # render <template> <KEY=VALUE>...: replace @KEY@ fields; refuse leftovers
+    local text kv k v
+    text=$(<"$1"); shift
+    for kv in "$@"; do k=${kv%%=*} v=${kv#*=}; text=${text//@$k@/$v}; done
+    [[ ! $text =~ @[A-Z_]+@ ]] || { echo "unrendered field in $1: ${BASH_REMATCH[0]}" >&2; return 1; }
+    printf '%s\n' "$text"
+}
+if [[ -n $root ]]; then
+    stubs=(R="$root" SYSTEMCTL=true PACMAN="$factory/home/pacman-stub $root" OWNER="$(id -un)" ACKCHECK=0 PARTCHECK=0)
+else
+    stubs=(R='' SYSTEMCTL=systemctl PACMAN=pacman OWNER=muness ACKCHECK=1 PARTCHECK=1)
+fi
+authorize() { # authorize <why> <root script>
+    if [[ -n $print ]]; then printf '%s\n' "$2"; return 0; fi
+    local cmd=(/usr/bin/bash -c "$2")
+    [[ -z $root ]] || { echo 'rehearse: run the printed script yourself' >&2; exit 2; }
+    omarchy-shell -q omarchy.polkit expect "${cmd[*]}" "$1"
+    pkexec "${cmd[@]}"
+}
+manifest() { # manifest <dir>: SHA256SUMS over every file but the manifests
+    local sums
+    sums=$(cd "$1" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs sha256sum)
+    printf '%s\n' "$sums" >"$1/SHA256SUMS"
+}
+# shellcheck source=SCRIPTDIR/templates/settled.sh
+source "$factory/templates/settled.sh"
+
+((${#args[@]} == 1)) || { sed -n '3,9p' "$0" >&2; exit 2; }
+home=${args[0]}
+[[ $home =~ ^[a-z][a-z0-9]{5}$ ]] || { echo 'bad trial name' >&2; exit 2; }
+dir=$m2pm/trials/$home
+bundle=$dir/bundle
+(cd "$bundle" && sha256sum --strict --status -c SHA256SUMS) || { echo "$home bundle does not match its manifest" >&2; exit 1; }
+receipt=$bundle/lib/receipt.json
+# The trial may own its kernel or be a variant of one (trials/<t>/base): a variant's bundle has
+# its own Stage 2, UKI and module archive, and only the release in them names the base trial.
+[[ $(jq -r .trial "$receipt") == "$home" ]] || { echo "$home's receipt names another trial" >&2; exit 1; }
+rel=$(jq -r .kernel_release "$receipt")
+[[ $rel =~ ^[0-9.]+-j414c-$(jq -r .kernel_trial "$receipt")-[0-9a-f]{8}$ ]] || { echo "$home: unexpected kernel release $rel" >&2; exit 1; }
+SETTLED_ROOT=$root home_record
+[[ $HOME_NAME != "$home" ]] || { echo "$home is already the home" >&2; exit 1; }
+prev=$HOME_NAME
+running=$(SETTLED_ROOT=$root settled_boot) || exit 1
+[[ $running == "$home" ]] || { echo "promote $home only from its own settled boot (this is $running)" >&2; exit 1; }
+
+# The promotion bundle in trials/<home>/home: the hand-off (with its TCG acceptance log), the
+# acknowledgement and the retention package are built once and kept while their own manifests
+# verify; verify is rendered from its template on every run; the top manifest is
+# pinned into the root script, which checks every file again before using it.
+src=$dir/home
+part_ok() { [[ -s $src/$1/SHA256SUMS ]] && (cd "$src/$1" && sha256sum --strict --status -c SHA256SUMS); }
+mkdir -p "$src"
+if ! part_ok handoff || ! "$factory/home/accept-handoff" --check "$home"; then
+    rm -rf "$src/handoff"
+    echo "== building the home hand-off in trials/$home/home/handoff" >&2
+    "$factory/home/build-handoff" "$home" "$src/handoff" >&2
+    "$factory/home/accept-handoff" "$home"
+fi
+part_ok ack || { rm -rf "$src/ack"; "$factory/home/build-ack" "$home" "$src/ack" >&2; }
+part_ok retention || { rm -rf "$src/retention"; "$factory/home/build-retention" "$home" "$src/retention" >&2; }
+"$factory/home/accept-handoff" --check "$home" || { echo 'the hand-off acceptance log is incomplete' >&2; exit 1; }
+if [[ $(jq -r '.name + " " + .bundle_manifest_sha256' "$src/home.json" 2>/dev/null) != "$home $(sha256sum "$bundle/SHA256SUMS" | cut -d' ' -f1)" ]]; then
+    jq -n --arg n "$home" --arg r "$rel" --arg s "$(jq -r .sha256 "$receipt")" --arg u "$(jq -r .uki_sha256 "$receipt")" \
+        --arg p "$(sha256sum "$bundle/SHA256SUMS" | cut -d' ' -f1)" \
+        '{name: $n, release: $r, stage: ("m1n1/j414c-" + $n + ".bin"), stage_sha256: $s, uki: ("j414c-" + $n + ".efi"), uki_sha256: $u,
+          ack: "/usr/local/libexec/j414c-home-ack", verify: ["/var/lib/j414c-home/verify"], bundle_manifest_sha256: $p}' >"$src/home.json"
+fi
+render_tools() { # render_tools <dir> <stub fields...>: the installed verify script
+    local out=$1 h=$src/handoff a=$src/ack
+    shift
+    render "$factory/templates/home-verify" "$@" HOME="$home" REL="$rel" \
+        MENU_SHA="$(sha256sum "$h/limine.conf" | cut -d' ' -f1)" HANDOFF_SHA="$(sha256sum "$h/j414c-$home-handoff.efi" | cut -d' ' -f1)" \
+        STAGE_SHA="$(jq -r .sha256 "$receipt")" UKI_SHA="$(jq -r .uki_sha256 "$receipt")" ACK_SHA="$(sha256sum "$a/j414c-home-ack" | cut -d' ' -f1)" \
+        ACK_SERVICE_SHA="$(sha256sum "$a/j414c-home-ack.service" | cut -d' ' -f1)" ACK_TIMER_SHA="$(sha256sum "$a/j414c-home-ack.timer" | cut -d' ' -f1)" >"$out/verify"
+    rm -f -- "$out/revert"
+    chmod 755 "$out/verify"
+}
+render_tools "$src" R='' SYSTEMCTL=systemctl PACMAN=pacman
+manifest "$src"
+if [[ -n $root ]]; then
+    # Rehearsal: a copy whose installed verify looks in the fake root.
+    rm -rf "$root/promote-src"; mkdir -p "$root/promote-src"; cp -a "$src/." "$root/promote-src/"; src=$root/promote-src
+    render_tools "$src" R="$root" SYSTEMCTL=true PACMAN="$factory/home/pacman-stub $root"
+    manifest "$src"
+fi
+trialdir=$dir; [[ -z $root ]] || trialdir=$root/trialdir   # rehearsal: never the real results
+script=$(render "$factory/templates/promote.sh" "${stubs[@]}" HOME="$home" REL="$rel" SRC="$src" BUNDLE="$bundle" \
+    TRIALDIR="$trialdir" MANIFEST="$(sha256sum "$src/SHA256SUMS" | cut -d' ' -f1)" \
+    BUNDLE_PIN="$(sha256sum "$bundle/SHA256SUMS" | cut -d' ' -f1)" UKI_SHA="$(jq -r .uki_sha256 "$receipt")" \
+    TREE_SHA="$(jq -r .module_tree_sha256 "$receipt")" SETTLED="$(<"$factory/templates/settled.sh")" PREV="$prev")
+why="Make $home the J414c default kernel in place of $prev (which stays installed until factory/remove-kernel $prev)"
+record=
+if [[ -n $clean || ${#queue[@]} -gt 0 ]]; then
+    script+=$'\n'"# ---- after the promotion: the recorded home is now $home"$'\n'"home_record; running=\$(settled_boot)"$'\n'
+    if [[ -n $clean ]]; then
+        steps=$(SETTLED_ROOT=$root "$factory/cleanup" --steps)
+        script+="echo '== cleanup: retire finished trials'"$'\n'"set +e"$'\n'"$steps"$'\n'"set -e"$'\n'
+        script+='((failed == 0)) || { echo "A retirement failed; the promotion stands, nothing was queued." >&2; exit 1; }'$'\n'
+        why+="; retire finished trials"
+    fi
+    if ((${#queue[@]})); then
+        steps=$("$factory/queue" --steps "${queue[@]}")
+        record=$(sed -n '1s/^# queue-record //p' <<<"$steps")
+        script+="echo '== queue: ${queue[*]}'"$'\n'"$steps"$'\n'
+        why+="; queue ${queue[*]} (returns to $home)"
+    fi
+fi
+authorize "$why" "$script"
+if [[ -n $print && -n $record ]]; then rm -rf -- "$record"; fi
+[[ -n $print || -z $record ]] || { touch "$record/installed"; ln -sfn "${record##*/}" "$m2pm/queues/latest"; }
+[[ -n $print ]] || echo "Done. The next plain reboot boots ${queue[0]:-$home}${queue[0]:+ (trial), then $home}."

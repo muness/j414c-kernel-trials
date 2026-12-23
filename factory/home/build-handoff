@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# build-handoff <home> <outdir>: the home hand-off EFI and pinned Limine menu, unprivileged.
+# 1. Rebuild the dock05 hand-off from dock05-default/efi/handoff.c and require the exact bytes that
+#    are installed today (3420eb03..., the build that passed efi-acceptance.log): the toolchain
+#    still reproduces it.
+# 2. Apply handoff-trial-return.patch (beside this script; copied to <outdir>/trial-return.diff):
+#    a spent marker of a trial (not of this home) arms the home as a ready marker does, so a trial
+#    that never came back is followed by the home, not by the RC. The home's own spent marker
+#    still gets the RC.
+# 3. Change only the target constants: the three marker strings, the Stage 2 path, its size and
+#    its sha256, and the word dock05 in the one "Restarting once into" message. Everything else
+#    (setup-mode and selector checks, stale-armed handling, the pinned RC, retry-once) is the same
+#    source. <outdir>/constants.diff shows the change.
+# 4. The RC command line, compiled into the hand-off and written in the menu, is rc-cmdline beside
+#    this script. The root is plain Btrfs, so the fallback must not wait for a LUKS volume as the
+#    stock menu's command line does.
+# 5. The menu: the pinned dock05 menu (bc51129e...) with the default and retry stanzas pointed at
+#    the new hand-off and the RC stanza carrying rc-cmdline; the Recovery stanza is byte-identical.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$(dirname "$here")"); base=$(dirname "$m2pm")
+home=${1:?usage: build-handoff <home> <outdir>}; out=${2:?usage: build-handoff <home> <outdir>}
+[[ $home =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 && ! -e $out ]]
+efi=$base/dock05-default/efi
+tools=$base/boot-menu/tools/root/usr; h=$tools/include/efi; lib=$tools/lib
+aura=$base/tested/aura/src
+conf=$base/stock-boot.0MNNMq/limine.conf
+rccmd=$here/rc-cmdline
+stage=$m2pm/trials/$home/bundle/j414c-$home.bin
+receipt=$m2pm/trials/$home/bundle/lib/receipt.json
+(cd "$m2pm/trials/$home/bundle" && sha256sum --strict --status -c SHA256SUMS)
+sha256sum -c --quiet <<EOF
+8a96b37a09256f7550f967ea42e4983cb7bd33a2af6407a6d5d3596a3311fe8f  $efi/handoff.c
+3c7fd0ec5a9ec269f9eb040d9330c117a619f8354bafd0bbef003cd52ab2cc84  $here/handoff-trial-return.patch
+914d6d3c41ec4026edd1c1f27d418395611d1cd19c1a01c52234f4b3ccba7323  $aura/sha256.c
+9f2872b2c6b279a028394a2e0313602b39d2117669bdadd614ba4f3809ff0b7a  $conf
+bc51129ee2ff9709d39a131d60d8b505c33920a4247a91323db09b5dd20a8b1a  $base/dock05-default/bundle/new-limine.conf
+EOF
+size=$(stat -c %s "$stage"); sum=$(sha256sum "$stage" | cut -d' ' -f1)
+[[ $sum == "$(jq -r .sha256 "$receipt")" && $size == "$(jq -r .size "$receipt")" ]]
+rc=$(<"$rccmd")
+# One line, and no character that needs escaping in a C string, a sed replacement or a Limine value.
+plain='^[A-Za-z0-9=,.@_:/ -]+$'
+[[ $(wc -l <"$rccmd") == 1 && $rc =~ $plain && $rc != *rd.luks.name* ]] || { echo "unusable RC command line in $rccmd" >&2; exit 1; }
+work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
+awk '/^  cmdline: / {sub(/^  cmdline: /, ""); print "static CHAR16 rc_cmdline[]=L\"" $0 "\";"}' "$conf" >"$work/rc-cmd.h"
+flags=(-Os -fpic -fshort-wchar -fno-stack-protector -ffreestanding -fno-strict-aliasing -mgeneral-regs-only -Wall -Wextra -Werror)
+build() { # build <source> <output>
+    gcc "${flags[@]}" -I"$h" -I"$h/aarch64" -I"$work" -c "$1" -o "$work/app.o"
+    gcc "${flags[@]}" -DESP_PLAN_HOST -c "$aura/sha256.c" -o "$work/hash.o"
+    ld -nostdlib --no-undefined -znocombreloc -shared -Bsymbolic -T "$lib/elf_aarch64_efi.lds" "$lib/crt0-efi-aarch64.o" \
+        "$work/app.o" "$work/hash.o" -L"$lib" -lefi -lgnuefi -o "$work/app.so"
+    objcopy -j .text -j .data -j .rodata -j .dynamic -j .rela -j .reloc -O pei-aarch64-little --subsystem=efi-app "$work/app.so" "$2"
+}
+build "$efi/handoff.c" "$work/dock05.efi"
+echo "3420eb0306aae29773d7d68e986825f10e37585140bc022cd59ae09a51d4a07a  $work/dock05.efi" | sha256sum -c --quiet ||
+    { echo 'the toolchain no longer reproduces the installed dock05 hand-off; stopping' >&2; exit 1; }
+echo "reproduced the installed dock05 hand-off byte for byte (3420eb03...)"
+patch -s -o "$work/base.c" "$efi/handoff.c" "$here/handoff-trial-return.patch"
+sed -e "s@m1n1/j414c-dock05.bin@m1n1/j414c-$home.bin@g" \
+    -e "s@\\\\\\\\m1n1\\\\\\\\j414c-dock05.bin\",4463629,\"f90fe9c75d9db0399a8e42dbfd01394b9f7ec673b131485baadf4bc77dfeb511\"@\\\\\\\\m1n1\\\\\\\\j414c-$home.bin\",$size,\"$sum\"@" \
+    -e "s@Restarting once into dock05@Restarting once into $home@" "$work/base.c" >"$work/handoff.c"
+diff -u --label dock05/handoff.c --label "$home/handoff.c" "$work/base.c" "$work/handoff.c" >"$work/constants.diff" || true
+# Exactly five lines change, and nothing that names dock05 is left.
+[[ $(grep -c '^-[^-]' "$work/constants.diff") == 5 && $(grep -c '^+[^+]' "$work/constants.diff") == 5 && $(grep -c dock05 "$work/handoff.c") == 0 ]] ||
+    { cat "$work/constants.diff" >&2; echo 'unexpected source change' >&2; exit 1; }
+mkdir -p "$out"
+# The reproduction above used the stock menu's command line; the home falls back with rc-cmdline.
+printf 'static CHAR16 rc_cmdline[]=L"%s";\n' "$rc" >"$work/rc-cmd.h"
+build "$work/handoff.c" "$out/j414c-$home-handoff.efi"
+cp "$work/handoff.c" "$work/constants.diff" "$rccmd" "$out/"
+cp "$here/handoff-trial-return.patch" "$out/trial-return.diff"
+b2=$(b2sum "$out/j414c-$home-handoff.efi" | cut -d' ' -f1)
+rel=$(jq -r .kernel_release "$receipt")
+sed -e "s@^/Omarchy - qualified dock05 (default)\$@/Omarchy - home $home (default)@" \
+    -e "s@^    comment: 7.3.0-j414c-dock05-5b79c388; one automatic restart; otherwise loads verified RC.\$@    comment: $rel; one automatic restart; otherwise loads verified RC.@" \
+    -e "s@^/Retry qualified dock05 once after a failed boot\$@/Retry home $home once after a failed boot@" \
+    -e "s@/EFI/J414c/j414c-dock05-handoff.efi#[0-9a-f]*\$@/EFI/J414c/j414c-$home-handoff.efi#$b2@" \
+    -e "s|^/Omarchy - pinned RC fallback\$|/Omarchy - RC unencrypted|" \
+    -e "s|^    comment: 7.3.0-7-1-ARCH with its stock Aura, DT and U-Boot; normal encrypted root.\$|    comment: Pinned Aurora 7.3.0-7-1-ARCH on Btrfs @ with boot messages enabled.|" \
+    -e "/^    path: boot():\\/EFI\\/J414c\\/j414c-rc.efi#/{n;s|^    cmdline: .*\$|    cmdline: $rc|;}" \
+    "$base/dock05-default/bundle/new-limine.conf" >"$out/limine.conf"
+diff -u --label dock05/limine.conf --label "$home/limine.conf" "$base/dock05-default/bundle/new-limine.conf" "$out/limine.conf" >"$out/limine.diff" || true
+# Eight lines change: two titles, one comment and two paths for the home, and the RC stanza's
+# title, comment and command line. No stanza may still wait for a LUKS volume.
+[[ $(grep -c '^-[^-]' "$out/limine.diff") == 8 && $(grep -c dock05 "$out/limine.conf") == 0 && $(grep -c 'rd\.luks\.' "$out/limine.conf") == 0 &&
+   $(grep -cFx "    cmdline: $rc" "$out/limine.conf") == 1 ]] || { cat "$out/limine.diff" >&2; exit 1; }
+(cd "$out" && sha256sum "j414c-$home-handoff.efi" limine.conf rc-cmdline >SHA256SUMS)
+cat "$out/constants.diff"
+echo "hand-off $(cut -d' ' -f1 <<<"$(sha256sum "$out/j414c-$home-handoff.efi")") (blake2b $b2)"

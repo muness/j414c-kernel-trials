@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=rwslp1
+kernel_release=7.4.0-j414c-rwmain-9f68cf94
+boot_id=8c4bd48b-5fca-4e2a-8040-e4c70419d013
+error_lines=115
+limit_s=200
+elapsed_s=32
+wall_s=61
+next=bt7347
+chain=armed

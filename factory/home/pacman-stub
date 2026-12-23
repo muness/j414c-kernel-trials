@@ -1,0 +1,22 @@
+#!/usr/bin/bash
+# pacman-stub <fake root> <pacman args>: what factory/rehearse uses instead of pacman for the
+# promotion: -U <package> records that the package owns its directories; -Qqo <path> answers
+# from that record (and for dock05's retention package, which the fake root starts with);
+# -Qq <package> says whether it owns anything; -R <package> forgets it.
+set -euo pipefail
+root=$1; shift
+db=$root/pacman-owners
+touch "$db"
+case $1 in
+    -U)
+        pkg=${*: -1}
+        name=$(bsdtar -xOf "$pkg" .PKGINFO | sed -n 's/^pkgname = //p')
+        bsdtar -tf "$pkg" | grep '^usr/lib/modules/[^/]*/$' | while read -r d; do printf '%s %s\n' "$root/${d%/}" "$name" >>"$db"; done ;;
+    -Qqo)
+        awk -v p="$2" '$1 == p {print $2; found=1} END {exit !found}' "$db" ;;
+    -Qq)
+        awk -v n="$2" '$2 == n {print $2; found=1} END {exit !found}' "$db" ;;
+    -R)
+        awk -v n="${*: -1}" '$2 != n' "$db" >"$db.new"; mv "$db.new" "$db" ;;
+    *) echo "pacman-stub: unsupported $*" >&2; exit 2 ;;
+esac

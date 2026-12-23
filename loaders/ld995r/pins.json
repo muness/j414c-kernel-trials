@@ -1,0 +1,14 @@
+{
+  "name": "ld995r",
+  "sha256": "85e9c44a42710ac0b4e37fd72c1990a2e38ba80e3a6ac2c3c09c84aad869e6f1",
+  "size": 4161536,
+  "base": "b4992c0e3b19523888227c49c122d7de4c95168f",
+  "smp_blob": "689abe157344c78c26edfb76d69bc3b2cc0d87e0",
+  "staged_paths": "",
+  "build_tag": "1.0.0b23-gb4992c0e",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "build_cfg": "qualified plus PACK_LOGS",
+  "note": "the head of aurora-silicon/aura#995 after review (b4992c0e3b19): Aura main d973085b plus its three commits, no local changes"
+}

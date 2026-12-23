@@ -1,0 +1,11 @@
+2026-12-23T11:25:58-0500 up=5.08 armed-by=sd7700
+2026-12-23T11:26:30-0500 up=2.91 returned-to-home home=nv7685 release=7.4.0-j414c-bt7648-86d6a0b7 from=spent
+2026-12-23T11:26:30-05:00 up=3.26 booted
+2026-12-23T11:26:30-05:00 up=3.44 alarm-armed seconds=220
+2026-12-23T11:26:30-05:00 up=3.51 identity-ok
+2026-12-23T11:26:31-05:00 up=3.62 test-start
+2026-12-23T11:27:04-05:00 up=36.18 test-exit=0
+2026-12-23T11:27:05-05:00 up=36.42 logs-saved
+2026-12-23T11:27:05-0500 up=36.61 chained-next=ps7639
+2026-12-23T11:27:05-05:00 up=36.62 chain-armed=ps7639
+2026-12-23T11:27:05-05:00 up=36.67 reboot-requested

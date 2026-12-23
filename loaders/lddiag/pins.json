@@ -1,0 +1,14 @@
+{
+  "name": "lddiag",
+  "sha256": "4a5ab70977f852a36b97bd02d89679ae0fa7c2593e5a8b01f05d73b34cf3bd6b",
+  "size": 4292608,
+  "base": "d2f83a3edd796459e643e221b46ba7cc47d1fc73",
+  "smp_blob": "689abe157344c78c26edfb76d69bc3b2cc0d87e0",
+  "staged_paths": "src/iodev.c src/utils.c ",
+  "build_tag": "1.0.0b23-gd2f83a3e-dirty",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "build_cfg": "qualified plus PACK_LOGS",
+  "note": "Aura main at d2f83a3e (1.0.0b23) plus a TEST change: before any reset, Stage 2 writes its console to headless/aura.log on the ESP. Diagnostic only, never upstream"
+}

@@ -1,0 +1,55 @@
+#!/usr/bin/bash
+# prepare <trial>: after `build <trial>`, produce trials/<trial>/bundle (UKI, verified Stage 2 with
+# receipt, modules.tar, lib/ payload, SHA256SUMS) and the generated deploy, authorize and retire.
+# Unprivileged; reads kernel artifacts only from trials/<kernel>/{out,stage}, the device tree from
+# trials/<trial>/out. A device-tree-only trial needs its kernel trial prepared first (it reuses
+# that trial's qualified UKI bytes); it does not need that trial deployed.
+# Optional trials/<trial>/limit: the test limit in seconds (1-300, default 40); the alarm backstop
+# fires 20 s later.
+# To redo: rm -rf trials/<trial>/{bundle,prep} (and every device-tree-only trial built on it).
+set -euo pipefail
+umask 077
+factory=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$factory")
+trial=${1:?usage: prepare <trial>}
+[[ $# == 1 && $trial =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 ]] || { echo 'usage: prepare <six-character trial>, unprivileged' >&2; exit 2; }
+dir=$m2pm/trials/$trial
+for f in kernel release source.commit out/t6021-j414c.dtb test expect.md; do
+    [[ -s $dir/$f ]] || { echo "missing $dir/$f (run build $trial first; write test and expect.md)" >&2; exit 1; }
+done
+[[ -x $dir/test ]] || { echo "$dir/test is not executable" >&2; exit 1; }
+[[ ! -e $dir/bundle ]] || { echo "$dir/bundle exists; rm -rf $dir/bundle $dir/prep to redo" >&2; exit 1; }
+kernel=$(<"$dir/kernel"); rel=$(<"$dir/release")
+limit=40
+if [[ -e $dir/limit ]]; then
+    limit=$(tr -d '[:space:]' <"$dir/limit")
+    [[ $limit =~ ^[0-9]{1,3}$ ]] && limit=$((10#$limit)) || limit=0
+    if ((limit < 1 || limit > 300)); then echo "$dir/limit must hold 1-300 seconds" >&2; exit 1; fi
+fi
+kdir=$m2pm/trials/$kernel
+if [[ $kernel != "$trial" ]]; then
+    [[ -s $kdir/bundle/SHA256SUMS && -s $kdir/prep/SHA256SUMS ]] || { echo "prepare $kernel first" >&2; exit 1; }
+    (cd "$kdir/bundle" && sha256sum --strict --status -c SHA256SUMS)
+else
+    [[ -s $kdir/out/Module.symvers ]] || { echo "$kdir/out/Module.symvers missing (build must copy it out)" >&2; exit 1; }
+fi
+rm -rf "$dir/prep"; mkdir -m 700 "$dir/prep"
+cd "$dir/prep"
+log() { echo "== $1"; }
+stay=0; [[ ! -e $dir/stay ]] || stay=1
+log "render (test limit ${limit}s, alarm backstop $((limit + 20))s, stay $stay)"; "$factory/render.py" "$trial" "$rel" lib LIMIT="$limit" STAY="$stay"
+install -m755 "$dir/test" lib/test
+log helpers
+for h in mcc-dump slc-chase; do
+    cc -O2 -Wall -Werror -o "lib/$h" "$m2pm/research/$h.c"
+done
+cc -O2 -Wall -Werror -o lib/pstate-watch "$factory/pstate-watch.c"
+cc -O2 -Wall -Werror -o lib/monotimer "$factory/monotimer.c"
+if [[ $kernel == "$trial" ]]; then
+    log assemble-uki; "$factory/assemble-uki" "$trial" >assembly.log 2>&1 || { tail -20 assembly.log >&2; exit 1; }
+    log qualify; "$factory/qualify.py" "$trial" >qualification.log 2>&1 || { tail -20 qualification.log >&2; exit 1; }
+fi
+log check-build; "$factory/loader/check-build" "$trial" >check-build.log 2>&1 || { cat check-build.log >&2; exit 1; }
+log compose; "$factory/loader/compose" "$trial" >compose.log 2>&1 || { tail -20 compose.log >&2; exit 1; }
+log verify-pair; "$factory/loader/verify-pair" "$trial" >verify-pair.log 2>&1 || { tail -20 verify-pair.log >&2; exit 1; }
+log package; "$factory/package.py" "$trial" | tee package.log
+echo "PREPARED $trial kernel=$kernel release=$rel"

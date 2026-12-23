@@ -1,0 +1,26 @@
+{
+ "trial": "wf7352",
+ "kernel": "7.4.0-j414c-wf7352-be2e7994",
+ "probes": {
+  "wifi_idle": {
+   "completed": true,
+   "effect": false,
+   "frames_per_s": 0.4,
+   "seconds": 30,
+   "quiet_s": 30,
+   "bcn_li_bcn_writes": 0,
+   "bcn_li_bcn_ever": 0,
+   "bcn_li_dtim_writes": 0,
+   "bcn_li_dtim_ever": 0,
+   "pm2_bcn_sleep_ret_writes": 0,
+   "pm2_bcn_sleep_ret_ever": 0,
+   "took_s": 54.1
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

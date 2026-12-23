@@ -1,0 +1,21 @@
+#!/usr/bin/bash
+# admit-camera <obj-view> <stage/usr> <release>: isolated QEMU add/delete of the staged
+# v4l2loopback against the target Image (generalizes ave5676/loader/admit-camera).
+# Also the QEMU_SYSTEM_AARCH64 wrapper kernel-camera calls back with -machine ...
+set -euo pipefail
+[[ $EUID != 0 ]]
+export PATH=/usr/bin:/bin LC_ALL=C
+here=$(dirname -- "$(realpath -- "$0")")
+tools=$(realpath -- "$here/../../../recovery-image/vm-pkgs/usr")
+export LD_LIBRARY_PATH="$tools/lib"
+# Guest printk shared ttyAMA0 with the probe and split its success line before
+# the newline. Limit console chatter in this diskless VM, not the production UKI.
+if [[ ${1-} == -machine ]]; then
+    args=("$@"); n=${#args[@]}
+    [[ ${args[n-2]} == -append && ${args[n-1]} == 'console=ttyAMA0 panic=-1 rdinit=/init -- '* ]]
+    args[n-1]="loglevel=4 ${args[n-1]}"
+    exec "$tools/bin/qemu-system-aarch64" "${args[@]}"
+fi
+[[ $# == 3 ]]
+export QEMU_SYSTEM_AARCH64="$here/admit-camera"
+exec "$HOME/src/muness/my-laptop-setup/recovery/kernel-camera" admit "$1" "$2" "$3"

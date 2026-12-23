@@ -1,0 +1,11 @@
+2026-12-23T12:51:52-0500 up=127.19 armed-by=wfmn02
+2026-12-23T12:52:14-0500 up=3.67 returned-to-home home=nv7685 release=7.4.0-j414c-ir7638-71e8d760 from=spent
+2026-12-23T12:52:14-05:00 up=3.86 booted
+2026-12-23T12:52:14-05:00 up=3.87 alarm-armed seconds=320
+2026-12-23T12:52:14-05:00 up=3.93 identity-ok
+2026-12-23T12:52:14-05:00 up=4.00 test-start
+2026-12-23T12:52:23-05:00 up=11.56 test-exit=0
+2026-12-23T12:52:23-05:00 up=11.75 logs-saved
+2026-12-23T12:52:24-0500 up=11.93 chained-next=wfnap2
+2026-12-23T12:52:24-05:00 up=11.95 chain-armed=wfnap2
+2026-12-23T12:52:24-05:00 up=12.00 reboot-requested

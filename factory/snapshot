@@ -1,0 +1,135 @@
+#!/usr/bin/bash
+# snapshot <outdir>: record power-domain and device runtime-PM state. Read only; run as root on
+# the trial boot (debugfs), but runs unchanged on any kernel and as any user.
+# Every source is optional: a missing one is listed in <outdir>/missing and never fails the caller.
+# Full detail needs root (debugfs); unprivileged runs record what is readable.
+set -uo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+out=${1:?usage: snapshot <outdir>}
+mkdir -p "$out" || exit 0
+cd "$out" || exit 0
+: >missing
+miss() { echo "$1" >>missing; }
+# rd <file>: first line into R without forking; "-" when unreadable.
+rd() { R=-; [[ -r $1 ]] && { IFS= read -r R <"$1" || [[ -n $R ]] || R=-; } 2>/dev/null; }
+dt=/proc/device-tree
+plat=/sys/bus/platform/devices
+
+{ uname -r; cat /proc/sys/kernel/random/boot_id; cut -d' ' -f1 /proc/uptime; date -Is; id -u; } >meta 2>/dev/null
+
+# 1. generic power domains: raw summary and a "domain<TAB>state" table for diffing
+genpd=/sys/kernel/debug/pm_genpd
+if cat "$genpd/pm_genpd_summary" >genpd_summary 2>/dev/null; then
+    for d in "$genpd"/*/; do
+        d=${d%/}
+        rd "$d/current_state"; [[ $R == - ]] && continue
+        printf '%s\t%s\n' "${d##*/}" "$R"
+    done | sort >domains.tsv
+else
+    rm -f genpd_summary; miss pm_genpd_summary
+fi
+
+# 2. PMGR power controllers in the live device tree: container, offset, label, always-on
+for d in "$dt"/soc/power-management@*/power-controller@*; do
+    [[ -d $d ]] || continue
+    c=${d%/*}; c=${c##*@}
+    label=-; [[ -r $d/label ]] && IFS= read -r -d '' label <"$d/label"
+    on=-; [[ -e $d/apple,always-on ]] && on=always-on
+    printf '%s\t%s\t%s\t%s\n' "$c" "${d##*@}" "$label" "$on"
+done | sort >always-on.tsv
+[[ -s always-on.tsv ]] || miss device-tree-power-controllers
+
+# 3. every platform device: driver, runtime_status, power/control
+declare -A driver=()
+for l in /sys/bus/platform/drivers/*/*; do
+    [[ -L $l ]] || continue
+    d=${l%/*}; driver[${l##*/}]=${d##*/}
+done
+for d in "$plat"/*; do
+    [[ -d $d/power ]] || continue
+    n=${d##*/}
+    rd "$d/power/runtime_status"; status=$R
+    rd "$d/power/control"
+    printf '%s\t%s\t%s\t%s\n' "$n" "${driver[$n]:--}" "$status" "$R"
+done | sort >devices.tsv
+[[ -s devices.tsv ]] || miss platform-devices
+
+# 4. sync_state of every PMGR power controller, with its device-tree label
+for d in "$plat"/*.power-management:power-controller@*; do
+    rd "$d/state_synced"; [[ $R == - ]] && continue
+    synced=$R
+    label=-; [[ -r $d/of_node/label ]] && IFS= read -r -d '' label <"$d/of_node/label"
+    printf '%s\t%s\t%s\n' "${d##*/}" "$label" "$synced"
+done | sort >state_synced.tsv
+[[ -s state_synced.tsv ]] || miss state_synced
+
+# 4b. DRAM (dcs) and fabric p-states the PMGR reports (debugfs, root): words are actual in bits
+# 7:4 and desired in bits 3:0 per domain; status is the driver's summary. Absent on older kernels.
+: >pmgr-misc
+for d in /sys/kernel/debug/apple-pmgr-misc-*; do
+    [[ -d $d ]] || continue
+    for f in dcs_ps fabric_ps status; do
+        printf '== %s/%s\n' "${d##*/}" "$f"
+        cat "$d/$f" 2>/dev/null || echo unreadable
+    done >>pmgr-misc
+done
+[[ -s pmgr-misc ]] || { rm -f pmgr-misc; miss apple-pmgr-misc; }
+# 4c. the PMP CPU memory floor, where the kernel has it (drivers/pmdomain/apple/pmp-floor.c)
+: >pmp-floor
+for g in "$plat"/*pmp_report*/cpu_memory_floor; do
+    [[ -d $g ]] || continue
+    dev=${g%/cpu_memory_floor}
+    for f in "$g"/*; do
+        [[ -f $f ]] || continue
+        printf '== %s/cpu_memory_floor/%s\n' "${dev##*/}" "${f##*/}"
+        cat "$f" 2>/dev/null || echo unreadable
+    done >>pmp-floor
+done
+[[ -s pmp-floor ]] || { rm -f pmp-floor; miss cpu_memory_floor; }
+
+# 5. thermal zones and fans
+for z in /sys/class/thermal/thermal_zone*; do
+    [[ -d $z ]] || continue
+    rd "$z/type"; type=$R
+    rd "$z/temp"; temp=$R
+    rd "$z/policy"
+    printf '%s\t%s\t%s\t%s\n' "${z##*/}" "$type" "$temp" "$R"
+done | sort -V >thermal.tsv
+[[ -s thermal.tsv ]] || miss thermal-zones
+for f in /sys/class/hwmon/hwmon*/fan*_input; do
+    [[ -r $f ]] || continue
+    h=${f%/*}; n=${f##*/}; n=${n%_input}
+    line=
+    for k in "$h/name" "$h/${n}_label" "$f" "$h/${n}_target" "$h/${n}_min" "$h/${n}_max"; do rd "$k"; line+=$'\t'$R; done
+    printf '%s%s\n' "$n" "$line"
+done >fans.tsv
+[[ -s fans.tsv ]] || miss fan-inputs
+
+# 6. /proc/crypto records whose driver or module is Apple's
+if [[ -r /proc/crypto ]]; then
+    awk 'BEGIN{RS="";ORS="\n\n"} /(driver|module) *: .*apple/' /proc/crypto >crypto-apple
+    [[ -s crypto-apple ]] || echo "no apple entries" >crypto-apple
+else
+    miss proc-crypto
+fi
+
+# 7. what is attached: Type-C ports and partners, display connectors
+for p in /sys/class/typec/port*; do
+    [[ -e $p ]] || continue
+    n=${p##*/}
+    case $n in
+        *-partner) rd "$p/type"; type=$R; rd "$p/usb_power_delivery_revision"
+                   printf '%s\tattached\ttype=%s\tpd=%s\n' "$n" "$type" "$R" ;;
+        *-cable|*-plug*) printf '%s\tattached\n' "$n" ;;
+        *) rd "$p/data_role"; role=$R; rd "$p/power_role"
+           printf '%s\tdata_role=%s\tpower_role=%s\n' "$n" "$role" "$R" ;;
+    esac
+done >typec.tsv
+[[ -s typec.tsv ]] || miss typec
+for c in /sys/class/drm/card*-*; do
+    rd "$c/status"; [[ $R == - ]] && continue
+    status=$R; rd "$c/enabled"; enabled=$R; rd "$c/dpms"
+    printf '%s\t%s\t%s\t%s\n' "${c##*/}" "$status" "$enabled" "$R"
+done >connectors.tsv
+[[ -s connectors.tsv ]] || miss drm-connectors
+exit 0

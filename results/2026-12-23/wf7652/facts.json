@@ -1,0 +1,34 @@
+{
+ "trial": "wf7652",
+ "kernel": "7.4.0-j414c-wf7652-6f2e637d",
+ "probes": {
+  "wifi_nap": {
+   "completed": true,
+   "effect": false,
+   "rounds": [
+    {
+     "frames_per_s": 4.9,
+     "quiet_s": 13,
+     "pm2_sleep_ret_writes": [],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "3.066/14.413/108.169/18.582"
+    },
+    {
+     "frames_per_s": 4.5,
+     "quiet_s": 19,
+     "pm2_sleep_ret_writes": [],
+     "loss_pct": 0.0,
+     "rtt_min_avg_max_mdev_ms": "3.028/12.256/52.478/12.991"
+    }
+   ],
+   "all_pm2_sleep_ret_writes": [],
+   "took_s": 52.8
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

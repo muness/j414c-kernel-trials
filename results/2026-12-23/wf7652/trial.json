@@ -1,0 +1,12 @@
+{
+ "trial": "wf7652",
+ "main": "9f68cf94d437cafa5a8a548faa98431260fe767e",
+ "pr": 7652,
+ "pr_head": "16cbed78abe592d39ee6506ce1f565bc342f5e5e",
+ "kernel_release": "7.4.0-j414c-wf7652-6f2e637d",
+ "kernel_commit": "6f2e637df78e17c4765780ba143d4ea6c0243c71",
+ "loader": "ld995r",
+ "cmdline": "root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@,x-systemd.device-timeout=0 zswap.enabled=0 rootfstype=btrfs user4k=on quiet splash loglevel=0 systemd.show_status=false rd.udev.log_level=0 vt.global_cursor_default=0 plymouth.ignore-serial-consoles nvme_apple.flush_interval=0",
+ "limit_s": 200,
+ "test": "tests/ca5bec072488.py"
+}

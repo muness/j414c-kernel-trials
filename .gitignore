@@ -1,0 +1,19 @@
+# Allowlist: everything is ignored unless named here. Never add boot images, firmware, drivers or kernel logs.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/build
+!/config.input
+!/docs/
+!/rows/
+!/results/
+!/factory/
+!/loaders/
+/factory/seed/
+/factory/conf.d/
+/loaders/*/*
+!/loaders/*/pins.json
+!/loaders/*/DO-NOT-USE
+__pycache__/
+*.pyc

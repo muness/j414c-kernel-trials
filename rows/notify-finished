@@ -1,0 +1,23 @@
+#!/usr/bin/bash
+# Omarchy post-boot hook: say once, at the next login, how the latest trial queue ended.
+# Installed with: omarchy hook install post-boot rows/notify-finished
+m2pm=${M2PM:-$HOME/Downloads/aurora-j414c/m2pm} state=${STATE:-/var/lib}
+q=$(realpath -e "$m2pm/queues/latest" 2>/dev/null) || exit 0
+[[ -e $q/installed && ! -e $q/cancelled && ! -e $q/notified ]] || exit 0
+mapfile -t order <"$q/order"
+id=$(<"$q/id") pass=0 other=() missing=()
+for i in "${!order[@]}"; do
+    t=${order[i]} d=$state/j414c-${order[i]}
+    if [[ -r $d/queue && $(<"$d/queue") == "$id $((i + 1))/${#order[@]}" && -r $d/status ]]; then
+        if grep -qx result=pass "$d/status"; then pass=$((pass + 1)); else other+=("$t"); fi
+    else
+        missing+=("$t")
+    fi
+done
+((${#missing[@]} < ${#order[@]})) || exit 0    # nothing has run yet: still waiting for its restart
+text="$pass of ${#order[@]} passed."
+[[ ${#other[@]} == 0 ]] || text+=" Did not pass: ${other[*]}."
+[[ ${#missing[@]} == 0 ]] || text+=" No result: ${missing[*]}."
+title='Test batch finished'
+[[ ${#missing[@]} == 0 ]] || title='Test batch stopped early'
+notify-send -u critical "$title" "$text" && touch "$q/notified"

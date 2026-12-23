@@ -1,0 +1,10 @@
+#!/usr/bin/bash
+# factory/power-prove: can factory/power be trusted on this Mac? About an hour, unattended.
+#  1. baseline: nothing changes, so it must report no difference; its margin is the smallest saving it can show.
+#  2. keyboard-light: the light goes off / fully on, a real cost it must find.
+set -euo pipefail
+p=$(dirname "$(readlink -f "$0")")/power
+kbd='brightnessctl -q -c leds -d kbd_backlight set'
+"$p" baseline
+"$p" keyboard-light --rounds 4 --off "$kbd 0" --on "$kbd 255"
+echo "Done. Open omp and say so."

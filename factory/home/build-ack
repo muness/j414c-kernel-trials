@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# build-ack <home> <outdir>: the home boot acknowledgement, unprivileged. It is the installed
+# dock05 acknowledgement (/usr/local/libexec/j414c-dock05-ack, 9707e9a5...) with only its pins
+# replaced by the home's, taken from the home's verified bundle receipt: release, Stage 2 and UKI
+# names and digests, device tree and U-Boot measurements, module tree, kernel and appledrm build
+# notes. The partition and root pins stay. The command-line pin stays too, unless the home has its
+# own trials/<home>/cmdline: then it is that file's digest (/proc/cmdline reads the file's bytes,
+# as it reads the reference file's on dock05). Its units are dock05's with the release, name and
+# description changed. Two checks are relaxed below: the partition's letter case, and a screen that
+# is switched off for idle.
+# Otherwise semantics are unchanged: on a home boot whose marker reads spent(home), once the measured boot
+# identity and a healthy local GPU desktop are confirmed, it rewrites spent -> ready(home).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$(dirname "$here")"); base=$(dirname "$m2pm")
+home=${1:?usage: build-ack <home> <outdir>}; out=${2:?usage: build-ack <home> <outdir>}
+[[ $home =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 && ! -e $out ]]
+d=$base/dock05-default/bundle
+sha256sum -c --quiet <<EOF
+9707e9a5708d50a1510885b4a178a85106869288354e15652d00ae51d91ec855  $d/acknowledge
+29c2c519927f20048c066af71c43bfbfaa9a208042d4326593a430c13094a79a  $d/j414c-dock05-ack.service
+80404173b4b1267da2ffd2d8dc6d4bcb6b00b9bb3cd56ee3e6122dadce710b29  $d/j414c-dock05-ack.timer
+EOF
+b=$m2pm/trials/$home/bundle
+(cd "$b" && sha256sum --strict --status -c SHA256SUMS)
+r=$b/lib/receipt.json
+q() { jq -er "$1" "$r"; }
+rel=$(q .kernel_release)
+[[ $(q .trial) == "$home" && $(q .stage_path) == "m1n1/j414c-$home.bin" && $(q .uki_path) == "j414c-$home.efi" ]]
+pins=(
+    "RELEASE|7.3.0-j414c-dock05-5b79c388|$rel"
+    "STAGE|m1n1/j414c-dock05.bin|m1n1/j414c-$home.bin"
+    "IMAGE|j414c-dock05.efi|j414c-$home.efi"
+    "STAGE_HASH|f90fe9c75d9db0399a8e42dbfd01394b9f7ec673b131485baadf4bc77dfeb511|$(q .sha256)"
+    "DTB_HASH|066f12052b1bafee65b8e9497254655de01b4a7cfa313299201fe7223875c2f2|$(q '.parts[1].sha256')"
+    "UBOOT_HASH|66263e23a700f86cc41b237eece6dbd7f17b498e04aa128c950409a085b8f7b8|$(q '.parts[2].raw_sha256')"
+    "IMAGE_HASH|df90492699c9efd0559607b4105440480a9287d29859c0f446c1bdd2dcd7cc8b|$(q .uki_sha256)"
+    "TREE_HASH|4ea557d0faa8926ac15f0a422e46fe411256e05a59fd1026b671150ba80ac082|$(q .module_tree_sha256)"
+    "KERNEL_NOTES|4564aa75faaabfd9fcb265dc913f64d739904a196a46aa73b640a0b98219284a|$(q .kernel_notes_sha256)"
+    "GPU_NOTES|adcdcf4f749c146cdf256832a043fee2cce10f79fba561db017d6fbfff5b1ffa|$(q .appledrm_build_note_sha256)"
+)
+[[ ! -e $m2pm/trials/$home/cmdline ]] ||
+    pins+=("CMDLINE_HASH|fe6c10d36c0991d33e39db68ace3d3f7c99ed79910268668edf75c3eeabda148|$(sha256sum <"$m2pm/trials/$home/cmdline" | cut -d' ' -f1)")
+mkdir -p "$out"
+cp "$d/acknowledge" "$out/j414c-home-ack"
+for p in "${pins[@]}"; do
+    IFS='|' read -r key old new <<<"$p"
+    [[ $(grep -c "^$key = '$old'\$" "$out/j414c-home-ack") == 1 ]] || { echo "pin $key not found once" >&2; exit 1; }
+    sed -i "s|^$key = '$old'\$|$key = '$new'|" "$out/j414c-home-ack"
+done
+sed -i "s|^# Pins from qualified receipt 9fb2151ea29fc22fac669c2990a605c016ec6702532cbd18f8a5fda31beafd3b.\$|# Pins from the $home bundle receipt $(sha256sum "$r" | cut -d' ' -f1) (home acknowledgement).|" "$out/j414c-home-ack"
+sed -i "s|'usage: j414c-dock05-ack \[--check\]'|'usage: j414c-home-ack [--check]'|; s|'dock05 not acknowledged: |'home not acknowledged: |; s|'Exact spent dock05 marker|'Exact spent home marker|; s|; spent dock05 -> ready dock05.'|; spent home -> ready home.'|; s|'systemctl', '--no-block', 'stop', 'j414c-dock05-ack.timer'|'systemctl', '--no-block', 'stop', 'j414c-home-ack.timer'|; s|\"\"\"Acknowledge only a consumed, qualified dock05 boot. --check never writes.\"\"\"|\"\"\"Acknowledge only a consumed, qualified home boot. --check never writes.\"\"\"|" "$out/j414c-home-ack"
+# Linux 7.4's EFI stub sets LoaderDevicePartUUID itself, in lower case; systemd's stub writes upper
+# case. The same partition either way: compare that one value without regard to case.
+[[ $(grep -c "^            data = (EFIVARS / (producer + name + '-4a67b082-" "$out/j414c-home-ack") == 1 ]] || { echo 'the loader variable check is not found once' >&2; exit 1; }
+sed -i "/^            data = (EFIVARS \/ (producer + name + '-4a67b082-/a\\            if name == 'DevicePartUUID': data = data.upper()" "$out/j414c-home-ack"
+# A screen switched off for idle is not a broken desktop: require an enabled output with a mode,
+# whether or not it is lit. The GPU, compositor and session checks are unchanged.
+[[ $(grep -c " and m\['dpmsStatus'\] is True and " "$out/j414c-home-ack") == 1 ]] || { echo 'the lit-screen check is not found once' >&2; exit 1; }
+sed -i "s| and m\['dpmsStatus'\] is True and | and |; s|local compositor with an active display|local compositor with an enabled display|" "$out/j414c-home-ack"
+grep -q dock05 "$out/j414c-home-ack" && { grep -n dock05 "$out/j414c-home-ack" >&2; echo 'dock05 left in the home acknowledgement' >&2; exit 1; }
+chmod 755 "$out/j414c-home-ack"
+sed -e "s|^Description=Acknowledge a measured dock05 boot after a healthy local GPU desktop\$|Description=Acknowledge a measured home ($home) boot after a healthy local GPU desktop|" \
+    -e "s|^ConditionKernelVersion=7.3.0-j414c-dock05-5b79c388\$|ConditionKernelVersion=$rel|" \
+    -e "s|^ExecStart=/usr/local/libexec/j414c-dock05-ack\$|ExecStart=/usr/local/libexec/j414c-home-ack|" "$d/j414c-dock05-ack.service" >"$out/j414c-home-ack.service"
+sed -e "s|^Description=Wait for a healthy dock05 local desktop before acknowledging boot\$|Description=Wait for a healthy home ($home) local desktop before acknowledging boot|" \
+    -e "s|^ConditionKernelVersion=7.3.0-j414c-dock05-5b79c388\$|ConditionKernelVersion=$rel|" "$d/j414c-dock05-ack.timer" >"$out/j414c-home-ack.timer"
+for u in service timer; do ! grep -q dock05 "$out/j414c-home-ack.$u" || { echo "dock05 left in j414c-home-ack.$u" >&2; exit 1; }; done
+diff -u --label dock05/acknowledge --label "$home/j414c-home-ack" "$d/acknowledge" "$out/j414c-home-ack" >"$out/ack.diff" || true
+(cd "$out" && sha256sum j414c-home-ack j414c-home-ack.service j414c-home-ack.timer >SHA256SUMS)
+echo "home acknowledgement for $home ($rel): $(grep -c '^[-+][^-+]' "$out/ack.diff") changed lines"

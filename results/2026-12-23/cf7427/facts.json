@@ -1,0 +1,34 @@
+{
+ "trial": "cf7427",
+ "kernel": "7.4.0-j414c-cf7427-883fd890",
+ "probes": {
+  "cpufreq": {
+   "completed": true,
+   "effect": true,
+   "idle_seconds": 15,
+   "verify_timer_fired_idle": 0,
+   "policy0": {
+    "busy_khz": 2424000,
+    "max_khz": 2424000,
+    "after_khz": 912000
+   },
+   "policy4": {
+    "busy_khz": 3504000,
+    "max_khz": 3504000,
+    "after_khz": 702000
+   },
+   "policy8": {
+    "busy_khz": 3504000,
+    "max_khz": 3504000,
+    "after_khz": 702000
+   },
+   "took_s": 25.2
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

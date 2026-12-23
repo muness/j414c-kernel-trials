@@ -1,0 +1,81 @@
+#!/bin/bash
+# Build one J414c trial: ./build <trial>
+#
+# One source checkout (path in ./source) and one object tree (./obj) serve every trial, so only
+# what changed since the previous build is recompiled.
+#   trials/<trial>/commit  commit to build
+#   trials/<trial>/base    optional: the trial whose kernel this one derives from
+# A trial whose changes against its base stay inside arch/arm64/boot/dts builds only the J414c
+# device tree and reuses the base's Image, modules and release. A trial at its base's own commit
+# is a variant of it (another loader, stay, test or limit): it builds nothing and takes the base's
+# device tree too. Any other trial builds its own kernel with its own release. Results are copied
+# to trials/<trial>/out because ./obj moves on.
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd -P); base_dir=$(realpath "$root/..")
+trial=${1:?usage: build <trial>}
+[[ $# == 1 && $trial =~ ^[a-z][a-z0-9]{1,11}$ && $EUID != 0 ]]
+out=$root/trials/$trial; obj=$root/obj
+src=$(realpath -e "$(<"$root/source")")
+exec {lock}<"$root"; flock -n "$lock" || { echo 'another build holds the object tree' >&2; exit 1; }
+[[ -z $(git -C "$src" status --porcelain) ]]
+head=$(git -C "$src" rev-parse --verify "$(<"$out/commit")^{commit}")
+git -C "$src" checkout -q --detach "$head"
+export PATH=$HOME/.cargo/bin:/usr/bin:$PATH RUSTUP_TOOLCHAIN=1.99.0 AURORA_BINDGEN_REAL=$base_dir/tested/bindgen/bin/bindgen LIBCLANG_PATH=/usr/lib
+k=(nice -n 10 make -C "$src" O="$obj" ARCH=arm64 LLVM=1 LOCALVERSION= KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=local KBUILD_BUILD_HOST=j414c BINDGEN="$base_dir/tested/bindgen-kernel.py" -j10)
+dtb=arch/arm64/boot/dts/apple/t6021-j414c.dtb
+cd "$out"
+start=$(date +%s); echo "start=$start" >timings
+kernel=$trial
+variant=''
+if [[ -e base ]]; then
+    base=$(<base); parent=$(<"$root/trials/$base/source.commit")
+    [[ $(<"$root/trials/$base/kernel") == "$base" ]]
+    if [[ $head == "$parent" ]]; then
+        kernel=$base variant=1
+    else
+        git -C "$src" merge-base --is-ancestor "$parent" "$head"
+        git -C "$src" diff --name-only "$parent" "$head" >changed
+        [[ -s changed ]]
+        if ! grep -qv '^arch/arm64/boot/dts/' changed; then kernel=$base; fi
+    fi
+fi
+rm -rf out; mkdir out
+if [[ -n $variant ]]; then
+    cp "$root/trials/$kernel/out/t6021-j414c.dtb" out/
+    cp "$root/trials/$kernel/release" release
+elif [[ $kernel != "$trial" ]]; then
+    [[ -s $obj/.config ]]
+    "${k[@]}" apple/t6021-j414c.dtb >dtb-build.log 2>&1
+    cp "$obj/$dtb" out/
+    if cmp -s out/t6021-j414c.dtb "$root/trials/$kernel/out/t6021-j414c.dtb"; then echo 'device tree is identical to the base' >&2; exit 1; fi
+    cp "$root/trials/$kernel/release" release
+else
+    local_version=-j414c-$trial-${head:0:8}
+    rel=$(make -s --no-print-directory -C "$src" kernelversion)$local_version
+    mkdir -p "$obj"
+    sed "s/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"$local_version\"/" "$root/config.input" >config.input
+    cmp -s config.input "$obj/.config.input" || { cp config.input "$obj/.config"; cp config.input "$obj/.config.input"; }
+    "${k[@]}" olddefconfig >configuration.log 2>&1
+    "$src/scripts/diffconfig" config.input "$obj/.config" >config.semantic-diff
+    "${k[@]}" apple/t6021-j414c.dtb >dtb-build.log 2>&1
+    echo DTB_READY
+    "${k[@]}" Image modules >build.log 2>&1
+    echo "compile_seconds=$(($(date +%s)-start))" >>timings
+    [[ $(<"$obj/include/config/kernel.release") == "$rel" ]]
+    ml=$out/stage/usr/lib/modules/$rel
+    rm -rf stage
+    "${k[@]}" DEPMOD=/usr/bin/true INSTALL_MOD_PATH="$out/stage/usr" INSTALL_MOD_STRIP=1 modules_install >modules-install.log 2>&1
+    rm -f "$ml/build" "$ml/source"
+    install -m644 "$obj/arch/arm64/boot/Image" "$ml/vmlinuz"
+    install -Dm644 "$obj/$dtb" "$ml/dtbs/t6021-j414c.dtb"
+    install -m644 "$obj/.config" "$ml/config"
+    "$HOME/src/muness/my-laptop-setup/recovery/kernel-camera" build "$obj" "$out/stage/usr" "$rel"
+    depmod -b "$out/stage/usr" -F "$obj/System.map" "$rel"
+    cp --reflink=auto "$obj/arch/arm64/boot/Image" "$obj/$dtb" "$obj/vmlinux" "$obj/System.map" "$obj/Module.symvers" "$obj/certs/signing_key.x509" out/
+    cp "$obj/.config" out/config
+    echo "$rel" >release
+fi
+echo "$kernel" >kernel
+echo "$head" >source.commit
+echo "total_seconds=$(($(date +%s)-start))" >>timings
+echo "STAGED $trial kernel=$kernel release=$(<release)"

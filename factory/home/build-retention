@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# build-retention <home> <outdir>: a local pacman package that owns only the home's module
+# directory, so kernel-modules-hook's linux-modules-cleanup (pacman -Qo on the directory) keeps
+# it on dock05, RC and trial boots. dock05-default/retain/PKGBUILD with the release substituted.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$(dirname "$here")"); base=$(dirname "$m2pm")
+home=${1:?usage: build-retention <home> <outdir>}; out=${2:?usage: build-retention <home> <outdir>}
+[[ $home =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 && ! -e $out ]]
+rel=$(jq -er .kernel_release "$m2pm/trials/$home/bundle/lib/receipt.json")
+# A variant home's release names the trial whose kernel it reuses, not the home.
+[[ $rel =~ ^[0-9.]+-j414c-[a-z][a-z0-9]{5}-([0-9a-f]{8})$ ]]
+ver=${BASH_REMATCH[1]}
+echo "0a0cd0b851b794f3c17277b32fe160082d1123d1cb20caacbc7a0493523935df  $base/dock05-default/retain/PKGBUILD" | sha256sum -c --quiet 2>/dev/null ||
+    { echo "dock05-default/retain/PKGBUILD changed: $(sha256sum "$base/dock05-default/retain/PKGBUILD")" >&2; exit 1; }
+work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
+sed -e "s/^pkgname=j414c-dock05-retention\$/pkgname=j414c-$home-retention/" -e "s/^pkgver=5b79c388\$/pkgver=$ver/" \
+    -e "s/dock05 module directory across packaged RC boots/home ($home) module directory across fallback, RC and trial boots/" \
+    -e "s@/usr/lib/modules/7.3.0-j414c-dock05-5b79c388@/usr/lib/modules/$rel@" "$base/dock05-default/retain/PKGBUILD" >"$work/PKGBUILD"
+! grep -q dock05 "$work/PKGBUILD" || { echo 'dock05 left in the PKGBUILD' >&2; exit 1; }
+(cd "$work" && PKGDEST="$work/out" SRCDEST="$work" BUILDDIR="$work/build" makepkg --nodeps --noconfirm --nocolor >"$work/makepkg.log" 2>&1) ||
+    { cat "$work/makepkg.log" >&2; exit 1; }
+mkdir -p "$out"
+pkg=$(echo "$work"/out/j414c-"$home"-retention-"$ver"-1-aarch64.pkg.tar.*)
+[[ -f $pkg ]]
+listing=$(bsdtar -tf "$pkg" | grep -v '^\.' | sort)
+[[ $listing == $'usr/\nusr/lib/\nusr/lib/modules/\nusr/lib/modules/'"$rel/" ]] || { echo "unexpected package contents: $listing" >&2; exit 1; }
+cp "$pkg" "$work/PKGBUILD" "$out/"
+(cd "$out" && sha256sum "${pkg##*/}" PKGBUILD >SHA256SUMS)
+echo "${pkg##*/}: owns only /usr/lib/modules/$rel/"

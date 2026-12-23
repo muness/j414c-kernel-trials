@@ -1,0 +1,10 @@
+2026-12-23T11:31:58-0500 up=62.81 armed-by=rwslp1
+2026-12-23T11:32:21-0500 up=2.93 returned-to-home home=nv7685 release=7.4.0-j414c-bt7347-4d7fd602 from=spent
+2026-12-23T11:32:21-05:00 up=3.22 booted
+2026-12-23T11:32:21-05:00 up=3.37 alarm-armed seconds=220
+2026-12-23T11:32:21-05:00 up=3.46 identity-ok
+2026-12-23T11:32:21-05:00 up=3.57 test-start
+2026-12-23T11:33:22-05:00 up=62.53 test-exit=0
+2026-12-23T11:33:22-05:00 up=62.79 logs-saved
+2026-12-23T11:33:22-0500 up=62.90 home-armed home=nv7685
+2026-12-23T11:33:22-05:00 up=62.91 reboot-requested

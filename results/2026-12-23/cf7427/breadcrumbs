@@ -1,0 +1,11 @@
+2026-12-23T11:28:54-0500 up=22.15 armed-by=ea7640
+2026-12-23T11:29:17-0500 up=2.98 returned-to-home home=nv7685 release=7.4.0-j414c-cf7427-883fd890 from=spent
+2026-12-23T11:29:17-05:00 up=3.19 booted
+2026-12-23T11:29:17-05:00 up=3.32 alarm-armed seconds=220
+2026-12-23T11:29:17-05:00 up=3.38 identity-ok
+2026-12-23T11:29:17-05:00 up=3.47 test-start
+2026-12-23T11:29:44-05:00 up=28.76 test-exit=0
+2026-12-23T11:29:44-05:00 up=28.99 logs-saved
+2026-12-23T11:29:44-0500 up=29.18 chained-next=cf7641
+2026-12-23T11:29:44-05:00 up=29.19 chain-armed=cf7641
+2026-12-23T11:29:44-05:00 up=29.24 reboot-requested

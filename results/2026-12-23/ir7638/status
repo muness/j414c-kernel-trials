@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=ir7638
+kernel_release=7.4.0-j414c-ir7638-71e8d760
+boot_id=500421af-fc25-493a-82d8-c8f43bbc21fb
+error_lines=3
+limit_s=200
+elapsed_s=1
+wall_s=0
+next=ea7640
+chain=armed

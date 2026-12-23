@@ -1,0 +1,21 @@
+{
+ "trial": "ea7640",
+ "kernel": "7.4.0-j414c-ea7640-052a9b26",
+ "probes": {
+  "eas": {
+   "completed": true,
+   "effect": true,
+   "energy_aware": "1",
+   "wakes": 60,
+   "on_little": 57,
+   "util_est": 7,
+   "took_s": 18.0
+  }
+ },
+ "failed_units": [],
+ "displays": [
+  "card1-DP-3",
+  "card1-DP-6",
+  "card1-eDP-1"
+ ]
+}

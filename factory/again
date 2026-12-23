@@ -1,0 +1,40 @@
+#!/usr/bin/bash
+# factory/again <trial> <new> [stay|nostay]   boot <trial>'s kernel once more, without a rebuild
+#
+# A trial boots once. This makes <new> a variant of <trial>: the same commit, command line, loader,
+# test and limit, with `base` naming the trial whose kernel <trial> uses, then builds (nothing, or
+# only the device tree when <trial> changed it) and prepares it, in seconds. stay/nostay overrides
+# <trial>'s own stay mode. Arm it with factory/queue <new>; factory/promote <new> works from its
+# settled boot like any other trial. Unprivileged; touches nothing outside trials/<new>.
+set -euo pipefail
+export LC_ALL=C
+factory=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$factory")
+old=${1-} new=${2-} stay=${3-}
+[[ $EUID != 0 && $# -ge 2 && $# -le 3 && $old =~ ^[a-z][a-z0-9]{5}$ && $new =~ ^[a-z][a-z0-9]{5}$ && $stay =~ ^(|stay|nostay)$ ]] ||
+    { sed -n '2,8p' "$0" >&2; exit 2; }
+src=$m2pm/trials/$old dst=$m2pm/trials/$new
+receipt=$src/bundle/lib/receipt.json
+[[ -s $receipt ]] || { echo "$old is not prepared" >&2; exit 1; }
+[[ ! -e $dst ]] || { echo "trials/$new exists; choose another name" >&2; exit 1; }
+kernel=$(jq -er .kernel_trial "$receipt")
+[[ -s $m2pm/trials/$kernel/bundle/lib/receipt.json ]] || { echo "$old's kernel trial $kernel is not prepared any more" >&2; exit 1; }
+mkdir "$dst"
+trap 'rm -rf -- "$dst"' ERR
+for f in commit cmdline limit test loader; do [[ ! -e $src/$f ]] || cp -p "$src/$f" "$dst/$f"; done
+echo "$kernel" >"$dst/base"
+case $stay in
+    stay) : >"$dst/stay" ;;
+    nostay) ;;
+    *) [[ ! -e $src/stay ]] || : >"$dst/stay" ;;
+esac
+{
+    echo "# $new: $old once more"
+    echo
+    echo "Made by \`factory/again $old $new${stay:+ $stay}\`: $old's commit, command line, loader, test and limit,"
+    echo "on $kernel's kernel without a rebuild. Stay mode: $([[ -e $dst/stay ]] && echo yes || echo no)."
+    if [[ -s $src/expect.md ]]; then echo; echo "## $old's note"; echo; cat "$src/expect.md"; fi
+} >"$dst/expect.md"
+"$m2pm/build" "$new" | tail -1
+"$factory/prepare" "$new" | tail -1
+trap - ERR
+echo "Ready: factory/queue $new"

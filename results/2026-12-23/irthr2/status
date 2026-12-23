@@ -1,0 +1,13 @@
+result=pass
+exit=0
+identity=ok
+timed_out=no
+trial=irthr2
+kernel_release=7.4.0-j414c-ir7638-71e8d760
+boot_id=d3081eaa-30d0-4191-9e07-d374fcb965e9
+error_lines=3
+limit_s=300
+elapsed_s=8
+wall_s=10
+next=wfnap2
+chain=armed

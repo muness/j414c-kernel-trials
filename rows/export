@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+"""rows/export DIR TRIAL...: copy what is needed to check a trial's result into DIR, for publishing.
+
+Per trial: facts.json (the measurements), status and breadcrumbs (how the boot went) and trial.json (what
+exactly was booted). DIR/tests holds each version of rows/test that was used. Kernel logs, module lists and
+the before/after snapshots are left out on purpose: they name networks, addresses and devices.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+
+M2PM = Path(__file__).resolve().parent.parent
+MAIN = '9f68cf94d437cafa5a8a548faa98431260fe767e'    # the plain main under every trial of 2026-12-23
+
+
+def results(trial):
+    """The one attempt of this trial: still installed, or archived by cleanup."""
+    live = Path(f'/var/lib/j414c-{trial}')
+    found = ([live] if (live / 'status').is_file() else []) + \
+        [p.parent for p in (M2PM / 'trials' / trial / 'results').glob('*/status')]
+    if not found:
+        sys.exit(f'{trial}: no finished attempt')
+    boots = {re.search(r'^boot_id=(.*)$', (p / 'status').read_text(), re.M)[1] for p in found}
+    if len(boots) != 1:
+        sys.exit(f'{trial}: {len(boots)} different attempts; export them by hand')
+    return found[0]
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    out = Path(sys.argv[1])
+    (out / 'tests').mkdir(parents=True, exist_ok=True)
+    for trial in sys.argv[2:]:
+        source, home = results(trial), M2PM / 'trials' / trial
+        target = out / trial
+        target.mkdir(exist_ok=True)
+        facts = next(p for p in (source / 'results/facts.json', source / 'facts.json') if p.is_file())
+        for path in (facts, source / 'status', source / 'breadcrumbs'):
+            shutil.copyfile(path, target / path.name)
+        test = (home / 'bundle/lib/test').read_bytes()
+        digest = hashlib.sha256(test).hexdigest()
+        (out / 'tests' / f'{digest[:12]}.py').write_bytes(test)
+        note = (home / 'expect.md').read_text()
+        head, pr = re.search(r'PR head `([0-9a-f]{40})`', note), re.search(r'linux#(\d+)$', note, re.M)
+        receipt = json.loads((home / 'bundle/lib/receipt.json').read_text())
+        (target / 'trial.json').write_text(json.dumps({
+            'trial': trial, 'main': MAIN, 'pr': int(pr[1]) if head and pr else None, 'pr_head': head and head[1],
+            'kernel_release': receipt['kernel_release'], 'kernel_commit': (home / 'source.commit').read_text().strip(),
+            'loader': (home / 'loader').read_text().strip() if (home / 'loader').is_file() else None,
+            'cmdline': (home / 'cmdline').read_text().strip(), 'limit_s': int((home / 'limit').read_text()),
+            'test': f'tests/{digest[:12]}.py'}, indent=1) + '\n')
+        print(trial, 'ok')
+
+
+main()

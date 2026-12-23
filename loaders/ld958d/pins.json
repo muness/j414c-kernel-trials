@@ -1,0 +1,14 @@
+{
+  "name": "ld958d",
+  "sha256": "fe58e82a19a171bff63523094e6e99504d5449e947a9a93bc5404fd2f97229ee",
+  "size": 4292608,
+  "base": "3cdab7cb4219cf04ab37940f09e052a7eac488cf",
+  "smp_blob": "689abe157344c78c26edfb76d69bc3b2cc0d87e0",
+  "staged_paths": "rust/src/chainload.rs src/iodev.c src/sep_csr.c src/utils.c ",
+  "build_tag": "1.0.0b23-g3cdab7cb-dirty",
+  "compiler": "clang version 23.1.5",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "flags": "USE_CLANG=1 BUILDSTD=1 RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1",
+  "build_cfg": "qualified plus PACK_LOGS",
+  "note": "TEST: the head of aurora-silicon/aura#958 (3cdab7cb4219) plus logging: SEP messages during discovery are printed, and before any reset Stage 2 writes its console to headless/aura.log and arms siodk1. Never upstream"
+}

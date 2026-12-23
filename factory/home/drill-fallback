@@ -1,0 +1,57 @@
+#!/usr/bin/bash
+# sudo factory/home/drill-fallback          make the next restart exercise the automatic RC fallback
+# sudo factory/home/drill-fallback --undo   before restarting: put the marker back
+#
+# Run on the settled home. Rewrites the marker ready(home) -> spent(home), the state an
+# unacknowledged home boot leaves. On the next restart the hand-off must then start the RC with
+# rc-cmdline, without a prompt and without restarting. That is the path a failed trial takes.
+# Back to the home afterwards: the menu entry "Retry home <home> once after a failed boot"; the
+# home's acknowledgement then marks it ready again. If the RC does not come up, power-cycle and
+# choose "Omarchy - RC unencrypted" or the retry entry: neither depends on the fallback.
+# Never reboots. --undo works only on the boot that ran the drill.
+set -Eeuo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+here=$(cd "$(dirname "$0")" && pwd -P)
+R=${SETTLED_ROOT-}
+# shellcheck source=SCRIPTDIR/../templates/settled.sh
+source "$here/../templates/settled.sh"
+fail() { echo "STOP: $*" >&2; exit 1; }
+undo=''
+case ${1-} in
+    '') ;;
+    --undo) undo=1 ;;
+    *) sed -n '2,11p' "$0" >&2; exit 2 ;;
+esac
+[[ -n $R || $EUID == 0 ]] || fail 'run with sudo'
+home_record || fail 'no usable home record'
+running=$(settled_boot) || fail 'not a settled boot'
+[[ $running == home ]] || fail "run on the home ($HOME_NAME), not on trial $running"
+for p in "$R"/var/lib/j414c-*/pending; do [[ ! -e $p ]] || fail "a trial is pending: $p"; done
+note=$R/var/lib/j414c-home/drill
+boot=$(<"$R/proc/sys/kernel/random/boot_id")
+ready=$'ready\n'$HOME_STAGE$'\n' spent=$'spent\n'$HOME_STAGE$'\n'
+if [[ -n $undo ]]; then
+    [[ -s $note && $(<"$note") == "$boot" ]] || fail 'no drill was set on this boot'
+    from=$spent to=$ready
+else
+    from=$ready to=$spent
+fi
+# In place and length-preserving under the ESP lock, with read-back, as the marker helper does.
+python3 -I - "$R/boot/efi" "$from" "$to" <<'PY' || fail 'the marker is not in the expected state; nothing changed'
+import fcntl, os, stat, sys
+esp, old, new = sys.argv[1], sys.argv[2].encode(), sys.argv[3].encode()
+d = os.open(esp, os.O_RDONLY | os.O_DIRECTORY); fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)
+fd = os.open('aura-try', os.O_RDWR | os.O_NOFOLLOW, dir_fd=d); s = os.fstat(fd)
+assert stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_size == len(old) == len(new), 'unexpected marker layout'
+assert os.pread(fd, 128, 0) == old, 'unexpected marker state'
+assert os.pwrite(fd, new, 0) == len(new); os.fsync(fd)
+assert os.pread(fd, 128, 0) == new, 'marker read-back failed'
+PY
+if [[ -n $undo ]]; then
+    rm -f -- "$note"
+    echo "Drill undone: the marker is ready for the home ($HOME_NAME)."
+else
+    printf '%s\n' "$boot" >"$note"
+    echo "Drill set: the marker reads spent for the home ($HOME_NAME). Restart; the RC must start by itself."
+    echo "Then restart again and choose \"Retry home $HOME_NAME once after a failed boot\"."
+fi
