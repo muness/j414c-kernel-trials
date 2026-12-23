@@ -6,6 +6,7 @@ Mac returns to its normal kernel.
 
 - [Results](results/README.md): what each boot measured, including the runs that failed or proved nothing
 - [rows/test](rows/test): the checks themselves
+- [rows/kbd-test](rows/kbd-test): the keyboard and trackpad check for U-Boot changes. It needs someone at the Mac
 - [Harness reference](docs/harness.md): how the boot chain works, and what happens when a boot fails
 
 > [!WARNING]
@@ -83,7 +84,8 @@ it shows on screen, and what we learn from it. `factory/plan` shows the list aga
 name=Screen updates, with the fix
 learn=Whether the screen still works after a suspend
 screen=A moving test pattern, then black for about 10 seconds
-you=Only if someone has to do something, such as sign in
+before=Only if something must be done before the restart, such as unplugging the dock
+you=Only if someone has to do something during the boot, such as sign in
 ```
 
 A trial is armed at most once. If a trial kernel dies before Linux starts, the queue ends there and the Mac should return

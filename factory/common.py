@@ -168,6 +168,23 @@ class Trial:
         else:
             self.loader = None
             self.aura, self.aura_sha, self.aura_base, self.aura_smp_blob = AURA, AURA_SHA, AURA_BASE, AURA_SMP_BLOB
+        # Optional trials/<trial>/uboot: a U-Boot trial. Its Stage 2 carries the registered U-Boot
+        # it names (factory/loader/register-uboot) instead of the dock04 build.
+        own = self.dir / 'uboot'
+        if own.exists():
+            self.uboot = own.read_text().strip()
+            require(NAME.fullmatch(self.uboot) is not None, 'bad U-Boot name')
+            self.uboot_dir = M2PM / 'uboots' / self.uboot
+            pins = json.loads((self.uboot_dir / 'pins.json').read_text())
+            require(pins['name'] == self.uboot and re.fullmatch(r'[0-9a-f]{40}', pins['rev']) and
+                    pins['files'].keys() == PREDECESSOR_PINS.keys(), 'malformed U-Boot record')
+            self.uboot_pins, self.uboot_rev, self.uboot_env = pins['files'], pins['rev'], b'preboot='
+            # U-Boot overwrites these answers in place, so both values of each have the same length.
+            self.uboot_vars = 'chosen.aurora,kbd-test=none\nchosen.aurora,kbd-dev=no\n'
+        else:
+            self.uboot = None
+            self.uboot_dir, self.uboot_pins, self.uboot_rev = PREDECESSOR, PREDECESSOR_PINS, UBOOT_REV
+            self.uboot_env, self.uboot_vars = b'bootcmd=', ''
 
     def source(self):
         return Path((M2PM / 'source').read_text().strip()).resolve(strict=True)

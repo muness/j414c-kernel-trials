@@ -1,0 +1,12 @@
+{
+  "name": "ub163q",
+  "rev": "631b8c28dca168c5ffc98f47f0cdbb4c86c5a158",
+  "version": "U-Boot 2026.07-g631b8c28dca1",
+  "compiler": "gcc (GCC) 16.1.1 20260430",
+  "note": "aurora-silicon/u-boot#163 at 631b8c28dca1, unchanged; visible menu",
+  "files": {
+    "bootcmd": "6ae04bcd043d96b1c1369229da5823a0bb16e59a25888209c546d04420151d90",
+    "uboot-build/.config": "12719321e9db6b59b21c874d2300654b0b82e8e9d6b158ba50341bd0e47c940a",
+    "uboot-build/u-boot-nodtb.bin": "6589667e06c33ab3d62d7e38b02ceab8cae18d897c1b4e6b057816b3f7987075"
+  }
+}

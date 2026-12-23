@@ -111,6 +111,11 @@ for t in "${order[@]}"; do
             { echo "$t's Stage 2 carries Aura ${aura:0:12}, not the qualified ${qualified_aura:0:12} (common.py AURA_SHA), and names no registered loader with that Aura; not queued" >&2; exit 1; }
         echo "LOADER TRIAL: $t boots Aura ${aura:0:12} (loaders/$loader: $(jq -r .note "$m2pm/loaders/$loader/pins.json")), not the qualified ${qualified_aura:0:12}." >&2
     fi
+    uboot=$(jq -r '.uboot // ""' "$d/bundle/lib/receipt.json")
+    if [[ -n $uboot || -s $d/uboot ]]; then
+        [[ $uboot =~ ^[a-z][a-z0-9]{5}$ && $(<"$d/uboot") == "$uboot" ]] || { echo "$t's Stage 2 carries another U-Boot than trials/$t/uboot names; not queued" >&2; exit 1; }
+        echo "U-BOOT TRIAL: $t boots $(jq -r '.version + " (" + .note + ")"' "$m2pm/uboots/$uboot/pins.json")" >&2
+    fi
 done
 n=${#order[@]}
 if [[ $running != home ]] && ! grep -q 'def arm_boot_refusal' "$m2pm/trials/${order[0]}/bundle/lib/marker"; then

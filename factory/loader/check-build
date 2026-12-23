@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common import (AURA, SELECTOR, SELECTOR_SHA, UBOOT_SRC, UBOOT_REV, PREDECESSOR, PREDECESSOR_PINS, TOKEN,
+from common import (AURA, SELECTOR, SELECTOR_SHA, UBOOT_SRC, UBOOT_REV, TOKEN,
                     Trial, require, sha, digest)
 
 require(len(sys.argv) == 2, 'usage: check-build <trial>')
@@ -24,8 +24,8 @@ require(digest(selector) == SELECTOR_SHA and selector == AURA.read_bytes() +
 new = f'j414c-{t.name}.'.encode()
 require(len(new) == len(TOKEN), 'trial token length differs from the predecessor token')
 (dest / 'uboot-build').mkdir(parents=True)
-for name, pin in PREDECESSOR_PINS.items():
-    before = (PREDECESSOR / name).read_bytes()
+for name, pin in t.uboot_pins.items():
+    before = (t.uboot_dir / name).read_bytes()
     require(digest(before) == pin and before.count(TOKEN) == 3, 'invalid predecessor: ' + name)
     after = before.replace(TOKEN, new)
     require(len(after) == len(before) and after.count(new) == 3, 'not a filename-only change: ' + name)

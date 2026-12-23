@@ -1,0 +1,12 @@
+{
+  "name": "ub163p",
+  "rev": "631b8c28dca168c5ffc98f47f0cdbb4c86c5a158",
+  "version": "U-Boot 2026.07-g631b8c28dca1",
+  "compiler": "gcc (GCC) 16.1.1 20260430",
+  "note": "aurora-silicon/u-boot#163 at 631b8c28dca1, unchanged",
+  "files": {
+    "bootcmd": "b68e61b938d6a304c85a25d838897a928f9fc59a56ad1be4bb976d19d5bcbd6c",
+    "uboot-build/.config": "99ab8a3885c1d7e731b04cfe208695714c7a90f3c0bcc79d6ba57420be786150",
+    "uboot-build/u-boot-nodtb.bin": "0c5032fcd7bce8d89003b77ea614bbdc012f866d4bcfe72e589768dd4ce9db31"
+  }
+}

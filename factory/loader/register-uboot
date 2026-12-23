@@ -1,0 +1,87 @@
+#!/usr/bin/bash
+# register-uboot <name> <u-boot checkout> <note>: build a U-Boot for U-Boot trials and record it as
+# uboots/<name>/{bootcmd,uboot-build/.config,uboot-build/u-boot-nodtb.bin,pins.json}. A trial boots
+# it only when trials/<trial>/uboot names it; factory/queue then says so before its prompt.
+#
+# The source is built exactly as committed; only the configuration differs from apple_m1_defconfig.
+# The guarded sequence is the dock04 one plus a menu that asks for the built-in keyboard, and it
+# runs from preboot: U-Boot main replaces a default bootcmd with its own boot of the installed
+# system, which would silently skip the trial. It ends in an unconditional reset, so bootcmd is
+# never reached. Quiet boot is off: with it, U-Boot leaves Aura's logo up and holds back its own
+# text, and its menu does not end that, so the menu would run unseen.
+#
+# Two answers go to Linux, in /chosen properties Stage 2 creates with the same length, so U-Boot
+# changes them in place: aurora,kbd-dev says whether U-Boot registered the built-in keyboard ("no"
+# or "up"), aurora,kbd-test whether someone could use it in the menu ("none" or "keys").
+#
+# Two clean builds must give identical bytes. Unprivileged; no boot-volume I/O. A registered name
+# is never rebuilt or replaced.
+set -euo pipefail
+export LC_ALL=C
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P); m2pm=$(dirname "$(dirname "$here")")
+[[ $# == 3 && ${1-} =~ ^[a-z][a-z0-9]{5}$ && $EUID != 0 && $3 != *$'\n'* ]] || { sed -n '2,18p' "$0" >&2; exit 2; }
+name=$1 src=$(realpath -e "$2") note=$3 dest=$m2pm/uboots/$1
+[[ ! -e $dest ]] || { echo "uboots/$name exists; choose another name" >&2; exit 1; }
+[[ -z $(git -C "$src" status --porcelain --untracked-files=no) ]] || { echo "$src has uncommitted changes" >&2; exit 1; }
+rev=$(git -C "$src" rev-parse HEAD)
+seed=$(<"$m2pm/factory/seed/loader-dock04/bootcmd")
+boot='; then bootefi ${kernel_addr_r} ${fdtcontroladdr}; fi; reset'
+[[ $seed == *"$boot" ]] || { echo 'the dock04 boot command changed' >&2; exit 1; }
+menu=' && fdt get value k /chosen aurora,kbd-test && test "${k}" = none && fdt get value k /chosen aurora,kbd-dev && test "${k}" = no; then '
+menu+='font select 16x32; if setenv stdin mtpkbd; then fdt set /chosen aurora,kbd-dev up; fi; '
+menu+="setenv bootmenu_0 'Press the DOWN arrow on the built-in keyboard. If nothing moves, wait: the test goes on by itself.=true'; "
+menu+="setenv bootmenu_1 'The built-in keyboard works. Now press ENTER.=fdt set /chosen aurora,kbd-test keys'; "
+menu+='bootmenu 45; bootefi ${kernel_addr_r} ${fdtcontroladdr}; fi; reset'
+cmd=${seed%"$boot"}$menu
+work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
+SOURCE_DATE_EPOCH=$(git -C "$src" show -s --format=%ct HEAD); export SOURCE_DATE_EPOCH
+build() { # build <n>
+    local out=$work/$1
+    local mk=(make -s -C "$src" O="$out" PYTHON3=/usr/bin/python3)
+    "${mk[@]}" apple_m1_defconfig
+    # scripts/config substitutes with sed: protect '&'.
+    "$src/scripts/config" --file "$out/.config" -e USE_PREBOOT --set-str PREBOOT "${cmd//&/\\&}" \
+        -e USE_BOOTCOMMAND --set-str BOOTCOMMAND reset \
+        --set-val BOOTDELAY -2 --set-val SYS_CBSIZE 2048 --set-val SYS_PBSIZE 2074 \
+        -e HUSH_PARSER -e CMD_HASH -e HASH_VERIFY -e SHA256 -e CMD_ITEST -e CMD_PART -e CMD_FDT \
+        -e CMD_EXT4 -e CMD_NVME -e CMD_BOOTEFI -e CMD_BOOTEFI_BINARY -e CMD_BOOTMENU -e EFI_RT_VOLATILE_STORE \
+        -e CMD_SELECT_FONT -e VIDEO_FONT_16X32 -d VIDEO_QUIET_BOOT \
+        -d ENV_IS_IN_FAT -e ENV_IS_NOWHERE -d EFI_VARIABLES_PRESEED \
+        -d TOOLS_KWBIMAGE -d TOOLS_LIBCRYPTO -d PYLIBFDT
+    "${mk[@]}" olddefconfig
+    local s
+    for s in USE_PREBOOT PREBOOT_DEFINED HUSH_PARSER CMD_HASH HASH_VERIFY SHA256 CMD_ITEST CMD_PART CMD_FDT CMD_EXT4 CMD_NVME \
+        CMD_BOOTEFI_BINARY CMD_BOOTMENU CMD_SELECT_FONT VIDEO_FONT_16X32 EFI_LOADER EFI_RT_VOLATILE_STORE ENV_IS_NOWHERE APPLE_MTP_KEYB WATCHDOG_AUTOSTART; do
+        grep -qx "CONFIG_$s=y" "$out/.config" || { echo "U-Boot lacks CONFIG_$s" >&2; return 1; }
+    done
+    for s in EFI_VARIABLES_PRESEED ENV_IS_IN_FAT VIDEO_QUIET_BOOT; do
+        ! grep -qx "CONFIG_$s=y" "$out/.config" || { echo "CONFIG_$s is still on" >&2; return 1; }
+    done
+    grep -qx 'CONFIG_BOOTDELAY=-2' "$out/.config"
+    "${mk[@]}" -j"${JOBS:-8}" u-boot-nodtb.bin
+}
+build 1; build 2
+cmp "$work/1/u-boot-nodtb.bin" "$work/2/u-boot-nodtb.bin" || { echo 'two clean builds differ; not registered' >&2; exit 1; }
+mkdir -p "$work/r/uboot-build"
+printf '%s\n' "$cmd" >"$work/r/bootcmd"
+cp "$work/1/.config" "$work/1/u-boot-nodtb.bin" "$work/r/uboot-build/"
+version=$(strings -n 8 "$work/1/u-boot-nodtb.bin" | grep -m1 -oE '^U-Boot 20[^ ]+')
+(cd "$work/r" && jq -n --arg name "$name" --arg rev "$rev" --arg version "$version" --arg cc "$(gcc --version | head -1)" --arg note "$note" \
+    --arg b "$(sha256sum bootcmd | cut -c1-64)" --arg c "$(sha256sum uboot-build/.config | cut -c1-64)" --arg u "$(sha256sum uboot-build/u-boot-nodtb.bin | cut -c1-64)" \
+    '{name: $name, rev: $rev, version: $version, compiler: $cc, note: $note,
+      files: {bootcmd: $b, "uboot-build/.config": $c, "uboot-build/u-boot-nodtb.bin": $u}}') >"$work/r/pins.json"
+/usr/bin/python3 -I - "$work/r" <<'PY'
+from pathlib import Path
+import sys
+r = Path(sys.argv[1])
+cmd = (r / 'bootcmd').read_bytes().rstrip(b'\n')
+if (r / 'uboot-build/u-boot-nodtb.bin').read_bytes().count(b'preboot=' + cmd + b'\0') != 1:
+    sys.exit('compiled preboot differs from the reviewed sequence')
+for n in ('bootcmd', 'uboot-build/.config', 'uboot-build/u-boot-nodtb.bin'):
+    if (r / n).read_bytes().count(b'j414c-dock04.') != 3:
+        sys.exit('the trial name is not there exactly three times: ' + n)
+PY
+mkdir -p "$m2pm/uboots"
+cp -r "$work/r" "$dest"
+cat "$dest/pins.json"

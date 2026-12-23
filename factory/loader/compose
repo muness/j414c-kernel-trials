@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE.parent))
 from common import (M2PM, FACTORY, COMPOSER, COMPOSER_SHA, DTB_NAME, DCPS, DOCK_DTB, DOCK_DTB_SHA,
-                    ESP_PARTUUID, BOOT_PARTUUID, STAGE_MIN_FREE, MARKER_SCRATCH, UBOOT_REV,
+                    ESP_PARTUUID, BOOT_PARTUUID, STAGE_MIN_FREE, MARKER_SCRATCH,
                     Trial, require, sha, digest, run, tree_hash, elf_notes)
 
 
@@ -128,7 +128,7 @@ def main():
     for path, value in checks:
         require(evidence.count(f'{value}  {path.relative_to(M2PM)}') == 1, 'kernel evidence differs: ' + str(path))
     tree_sum = tree_hash(moddir)
-    variables = f'chosen.aurora,j414c-uki-sha256={uki_sha}\n'.encode('ascii')
+    variables = f'chosen.aurora,j414c-uki-sha256={uki_sha}\n{t.uboot_vars}'.encode('ascii')
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location('aura_stage2', COMPOSER)
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
@@ -145,7 +145,7 @@ def main():
                   kernel_image_sha256=image_sha, initrd_sha256=initrd_sha, cmdline_section_sha256=t.cmdline_sha,
                   module_tree_sha256=tree_sum, qualification_manifest=str(manifest.relative_to(M2PM)),
                   qualification_manifest_sha256=sha(manifest), aura_base=t.aura_base, aura_smp_blob=t.aura_smp_blob,
-                  loader=t.loader, uboot_base=UBOOT_REV, bootcmd_sha256=sha(loader / 'bootcmd'))
+                  loader=t.loader, uboot=t.uboot, uboot_base=t.uboot_rev, bootcmd_sha256=sha(loader / 'bootcmd'))
     with tempfile.TemporaryDirectory(dir=t.prep) as tmp:
         p = Path(tmp) / 'pair'; p.mkdir(); stage = p / Path(t.stage_path).name
         stage.write_bytes(data)

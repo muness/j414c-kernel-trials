@@ -15,5 +15,8 @@
 /loaders/*/*
 !/loaders/*/pins.json
 !/loaders/*/DO-NOT-USE
+!/uboots/
+/uboots/*/*
+!/uboots/*/pins.json
 __pycache__/
 *.pyc

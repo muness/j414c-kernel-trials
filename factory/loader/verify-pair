@@ -15,7 +15,7 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common import (M2PM, DTB_NAME, ESP_PARTUUID, BOOT_PARTUUID, STAGE_MIN_FREE, MARKER_SCRATCH,
-                    UBOOT_REV, PREDECESSOR, PREDECESSOR_PINS, TOKEN, Trial, sha, digest,
+                    TOKEN, Trial, sha, digest,
                     tree_hash, camera_admit)
 
 
@@ -38,7 +38,7 @@ check(r['kernel_image_commit'] == t.kcommit and r['kernel_trial'] == t.kernel an
       r['device_tree_only'] == t.dt_only, 'wrong trial lineage')
 check((r['kernel_release'], r['stage_path'], r['uki_path']) == (rel, stage, t.efi), 'wrong release/pair')
 check((r['schema'], r['aura_base'], r['aura_smp_blob'], r['loader'], r['uboot_base']) ==
-      (1, t.aura_base, t.aura_smp_blob, t.loader, UBOOT_REV), 'wrong loader provenance')
+      (1, t.aura_base, t.aura_smp_blob, t.loader, t.uboot_rev) and r.get('uboot') == t.uboot, 'wrong loader provenance')
 check((r['stage_min_free_bytes'], r['marker_scratch_bytes']) == (STAGE_MIN_FREE, MARKER_SCRATCH), 'wrong ESP headroom')
 check(sha(t.prep / 'lib/marker') == r['root_helper_sha256'], 'attended helper differs')
 check((r['board'], r['firmware'], r['stage_filesystem'], r['stage_partuuid'], r['uki_filesystem'], r['uki_partuuid']) ==
@@ -56,10 +56,10 @@ if t.dt_only:
         check(kr[key] == r[key], 'kernel identity differs from the kernel trial: ' + key)
     # A variant carries its kernel trial's device tree; a device-tree-only trial must change it.
     check((kr['dtb_sha256'] == r['dtb_sha256']) == t.variant, 'device tree does not fit the trial kind')
-# The U-Boot is the pinned dock04 build with exactly three filename tokens changed.
+# The U-Boot is the pinned dock04 build, or the trial's registered one, with exactly three filename tokens changed.
 new = f'j414c-{t.name}.'.encode()
-for name, pin in PREDECESSOR_PINS.items():
-    before = (PREDECESSOR / name).read_bytes()
+for name, pin in t.uboot_pins.items():
+    before = (t.uboot_dir / name).read_bytes()
     check(digest(before) == pin and (L / name).read_bytes() == before.replace(TOKEN, new), 'not a filename-only loader: ' + name)
 check(sha(L / 'bootcmd') == r['bootcmd_sha256'], 'wrong boot guard')
 with (P / Path(stage).name).open('rb') as f:
@@ -72,10 +72,10 @@ with (P / Path(stage).name).open('rb') as f:
         check(len(data) == part['size'] and digest(data) == part['sha256'], 'stage part differs')
         if part['kind'] == 'uboot-gzip':
             data = gzip.decompress(data)
-            check(part['raw_sha256'] == pin and data.count(b'bootcmd=' + (L / 'bootcmd').read_bytes().rstrip(b'\n') + b'\0') == 1, 'compiled bootcmd differs')
+            check(part['raw_sha256'] == pin and data.count(t.uboot_env + (L / 'bootcmd').read_bytes().rstrip(b'\n') + b'\0') == 1, 'compiled bootcmd differs')
         check(digest(data) == pin, 'unreviewed loader component')
     variables = f.read()
-    check(variables == f"chosen.aurora,j414c-uki-sha256={r['uki_sha256']}\n".encode() and digest(variables) == r['variables_sha256'], 'wrong appended UKI pin')
+    check(variables == f"chosen.aurora,j414c-uki-sha256={r['uki_sha256']}\n{t.uboot_vars}".encode() and digest(variables) == r['variables_sha256'], 'wrong appended UKI pin')
 kernel_notes = subprocess.check_output(['objcopy', '-O', 'binary', '-j', '.notes', t.vmlinux, '/dev/stdout'])
 module_note = subprocess.check_output(['objcopy', '-O', 'binary', '-j', '.note.gnu.build-id',
                                        t.modules / 'kernel/drivers/gpu/drm/apple/appledrm.ko', '/dev/stdout'])

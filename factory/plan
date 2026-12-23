@@ -6,7 +6,8 @@ How far a boot gets comes from the trial itself (limit, stay). The rest is trial
     name=    a readable name
     learn=   what this boot tells us
     screen=  what is visible while it runs
-    you=     only if someone has to do something
+    before=  only if something must be done before the restart (shown first, once)
+    you=     only if someone has to do something during this boot
 """
 from pathlib import Path
 import re
@@ -41,6 +42,13 @@ def main():
     for trial in order:
         if not re.fullmatch('[a-z][a-z0-9]{5}', trial) or not (M2PM / 'trials' / trial).is_dir():
             sys.exit(f'No such trial: {trial}')
+    before = list(dict.fromkeys(text for trial in order if (text := about(trial).get('before'))))
+    if before:
+        print('BEFORE YOU RESTART')
+        for text in before:
+            for step in re.split(r'(?<=\.) ', text):
+                print(f'  - {step}')
+        print()
     print(f'One restart runs {len(order)} test boot{"s" * (len(order) != 1)}:')
     stays = False
     for i, trial in enumerate(order, 1):
@@ -49,13 +57,16 @@ def main():
         stays = i == len(order) and (home / 'stay').exists()    # stay only counts on the last boot
         if stays:
             stage = f'Boots to the login screen and stays there. Its test takes at most {limit} s.'
-            login = 'YES. ' + info.get('you', 'Sign in and use it. Restart when you are done, to get your normal kernel back.')
+            login = 'YES.'
+            you = info.get('you', 'Sign in and use it. Restart when you are done, to get your normal kernel back.')
         else:
             stage = f'Linux starts and the test runs (at most {limit} s), then it restarts by itself. No desktop.'
-            login = 'No. ' + info.get('you', 'Leave the Mac alone.')
+            login = 'No.'
+            you = info.get('you', 'Nothing. Leave the Mac alone.')
         missing = f'Not described. Add it to trials/{trial}/about.'
         show(f'{i}/{len(order)}', f'{info.get("name", "(no name)")}  [{trial}]', (
-            ('Stage', stage), ('Login', login), ('Shows', info.get('screen', missing)), ('Learning', info.get('learn', missing))))
+            ('Stage', stage), ('Login', login), ('Shows', info.get('screen', missing)), ('You do', you),
+            ('Learning', info.get('learn', missing))))
     if not stays:
         show('end', 'Your normal kernel', (
             ('Stage', 'Boots to the login screen and stays there.'),

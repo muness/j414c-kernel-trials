@@ -1,0 +1,12 @@
+{
+  "name": "ub163b",
+  "rev": "f50a781ea19d27871d819dac25acdc5e47dee453",
+  "version": "U-Boot 2026.07-gf50a781ea19d",
+  "compiler": "gcc (GCC) 16.1.1 20260430",
+  "note": "aurora-silicon/u-boot#163 plus: start the T6021 MTP on 13.5 firmware; visible menu",
+  "files": {
+    "bootcmd": "6ae04bcd043d96b1c1369229da5823a0bb16e59a25888209c546d04420151d90",
+    "uboot-build/.config": "12719321e9db6b59b21c874d2300654b0b82e8e9d6b158ba50341bd0e47c940a",
+    "uboot-build/u-boot-nodtb.bin": "49569627a197afe48a58eddbb2f34e64790090f3b4a42777c905d3478965ead0"
+  }
+}
