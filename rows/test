@@ -27,8 +27,9 @@ TRIALS = {
     'ps7639': ['psimon'], 'ir7638': ['irq'], 'irthr1': ['irq'], 'ea7640': ['eas'],
     'cf7427': ['cpufreq'], 'cf7641': ['cpufreq'], 'bt7347': ['bt_sleep'],
     'wfmn02': ['irq', 'wifi_nap', 'wifi_idle'], 'irthr2': ['irq'], 'wfnap2': ['wifi_nap'], 'wfidl2': ['wifi_idle'],
+    'dsmain': ['video', 'display'], 'vd7392': ['video'], 'dc7636': ['display'],
 }
-CONTROLS = {'rwmain', 'rwslp1', 'wfmain', 'wfmn02'}
+CONTROLS = {'rwmain', 'rwslp1', 'wfmain', 'wfmn02', 'dsmain'}
 HOTSPOT = 'iPhone'    # NetworkManager profile: the home network never gets quiet enough for the Wi-Fi probes
 
 
@@ -481,6 +482,111 @@ def bt_sleep():
     ok = facts['devices_seen_after'] > 0 and all(
         facts[s]['slept'] == 1 and facts[s]['bluetooth_asleep_in'] == ['D3hot'] and not facts[s]['bluetooth_errors'] for s in ('off', 'on'))
     return ok, facts
+
+
+def interrupts(name):
+    """Total count of the interrupts whose action name starts with `name`."""
+    total = 0
+    for line in Path('/proc/interrupts').read_text().splitlines()[1:]:
+        fields = line.split()
+        if fields[-1].startswith(name):
+            total += sum(int(f) for f in fields[1:1 + os.cpu_count()] if f.isdigit())
+    return total
+
+
+@contextmanager
+def clip(seconds):
+    """A generated 1080p60 VP9 clip; yields its path."""
+    path = Path('/run/rows-clip.webm')
+    try:
+        out = sh('ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', f'testsrc2=size=1920x1080:rate=60:duration={seconds}',
+                 '-pix_fmt', 'yuv420p', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1',
+                 '-b:v', '6M', str(path), timeout=60)
+        if out.returncode:
+            raise RuntimeError(f'could not make the clip: {out.stderr[-200:]}')
+        yield str(path)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+# linux#7392: VP9 played at normal speed costs one decoder interrupt per frame, not two.
+def video():
+    os.environ['LIBVA_DRIVER_NAME'] = 'v4l2_request'
+    hardware = ('-hwaccel', 'vaapi', '-hwaccel_device', '/dev/dri/renderD128', '-hwaccel_output_format', 'vaapi')
+    if not wait(lambda: Path('/dev/dri/renderD128').exists() and 'avd' in ''.join(
+            p.read_text() for p in Path('/sys/class/video4linux').glob('*/name')), 20):
+        raise RuntimeError('no video decoder')
+
+    def decode(*args):
+        before, start = interrupts('287080000.avd'), time.monotonic()
+        out = sh('ffmpeg', '-loglevel', 'error', *args, timeout=60)
+        errors = [s for s in out.stderr.splitlines() if not s.startswith('libva-v4l2request: ')]    # its status lines
+        if out.returncode or errors:
+            raise RuntimeError(f'decoding failed ({out.returncode}): {errors[-3:]}')
+        return out.stdout.strip(), interrupts('287080000.avd') - before, round(time.monotonic() - start, 2)
+
+    facts = {'frames': 600}
+    with clip(10) as path:
+        _, count, facts['normal_speed_s'] = decode('-re', *hardware, '-i', path, '-f', 'null', '-')
+        facts['normal_speed_irqs_per_frame'] = round(count / 600, 2)
+        full = [decode(*hardware, '-i', path, '-f', 'null', '-') for _ in range(3)]
+        facts['full_speed_s'] = [f[2] for f in full]
+        facts['full_speed_irqs_per_frame'] = [round(f[1] / 600, 2) for f in full]
+        picture = decode(*hardware, '-i', path, '-vf', 'hwdownload,format=nv12,format=yuv420p', '-f', 'md5', '-')[0]
+        facts['same_picture_as_software'] = picture == decode('-i', path, '-f', 'md5', '-')[0]
+    if not count:
+        raise RuntimeError(f'the hardware decoder was not used: {facts}')
+    return facts['same_picture_as_software'] and facts['normal_speed_irqs_per_frame'] < 1.4, facts
+
+
+def draw(path):
+    """Put 300 moving frames on the built-in screen without a desktop; returns how it was done."""
+    try:
+        out = sh('mpv', '--no-config', '--vo=drm', '--drm-connector=eDP-1', '--hwdec=no', '--audio=no', '--msg-level=all=error',
+                 path, timeout=30)
+        if out.returncode == 0:
+            return 'mpv'
+    except subprocess.TimeoutExpired:
+        pass
+    if sh('systemctl', 'is-active', 'greetd').stdout.strip() == 'active':
+        time.sleep(5)
+        return 'desktop'    # a rehearsal: the desktop owns the screen, count whatever it draws
+    with open('/dev/tty1', 'w') as tty:    # no player: redraw the text console 60 times a second instead
+        for i in range(300):
+            tty.write(f'\033[H' + (chr(65 + i % 26) * 200 + '\r\n') * 60)
+            tty.flush()
+            time.sleep(1 / 60)
+    return 'console'
+
+
+# linux#7636: display firmware messages are handled in batches, not with one high-priority wakeup each.
+def display():
+    facts = {}
+    with clip(5) as path:
+        for name in ('before_sleep', 'after_sleep'):
+            if name == 'after_sleep':
+                if sh('systemctl', 'is-active', 'greetd').stdout.strip() == 'active':
+                    break    # never suspend the desktop in a rehearsal
+                success = Path('/sys/power/suspend_stats/success')
+                slept = int(read(success))
+                sh('rtcwake', '-d', 'rtc0', '-m', 'freeze', '-s', '10', timeout=60)
+                facts['slept'] = int(read(success)) - slept
+                time.sleep(3)
+            with tracing(['workqueue/workqueue_execute_start']) as lines:
+                messages, start = interrupts('289c08000.mbox-recv') + interrupts('315c08000.mbox-recv'), time.monotonic()
+                source = draw(path)
+                ran = lines()
+                facts[name] = {'source': source, 'seconds': round(time.monotonic() - start, 1),
+                               'display_mailbox_irqs': interrupts('289c08000.mbox-recv') + interrupts('315c08000.mbox-recv') - messages,
+                               'per_message_wakeups': sum('function apple_rtkit_rx_work' in s for s in ran),
+                               'batch_wakeups': sum('function dcp_iomfb_rx_work' in s for s in ran)}
+    dmesg = sh('dmesg').stdout
+    facts['display_faults'] = len(re.findall(r'apple-dcp.*(?:crash|timed out|timeout|overflow)', dmesg, re.I))
+    runs = [facts[n] for n in ('before_sleep', 'after_sleep') if n in facts]
+    if any(r['source'] != 'desktop' and r['per_message_wakeups'] + r['batch_wakeups'] < 300 for r in runs):
+        raise RuntimeError(f'inconclusive: the screen was hardly updated: {facts}')
+    return facts.get('slept') == 1 and not facts['display_faults'] and \
+        all(r['batch_wakeups'] > r['per_message_wakeups'] for r in runs), facts
 
 
 def announce(trial):
