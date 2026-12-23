@@ -3,6 +3,7 @@
 
 Without arguments: the latest queue. factory/queue prints this after arming. Changes nothing.
 How far a boot gets comes from the trial itself (limit, stay). The rest is trials/<t>/about, one key=value a line:
+    name=    a readable name
     learn=   what this boot tells us
     screen=  what is visible while it runs
     you=     only if someone has to do something
@@ -24,7 +25,8 @@ def about(trial):
 def show(place, name, rows):
     print(f'\n{place:>4}  {name}')
     for label, text in rows:
-        print(textwrap.fill(text, 100, initial_indent=f'      {label + ":":<9}', subsequent_indent=' ' * 15))
+        print(textwrap.fill(text, 100, initial_indent=f'      {label + ":":<10}', subsequent_indent=' ' * 16,
+                            break_on_hyphens=False))
 
 
 def main():
@@ -46,17 +48,18 @@ def main():
         limit = int((home / 'limit').read_text()) if (home / 'limit').is_file() else 40
         stays = i == len(order) and (home / 'stay').exists()    # stay only counts on the last boot
         if stays:
-            reaches = f'The login screen or desktop, and stays there. Its test takes at most {limit} s.'
-            you = info.get('you', 'Sign in and use it. Restart when you are done, to get your normal kernel back.')
+            stage = f'Boots to the login screen and stays there. Its test takes at most {limit} s.'
+            login = 'YES. ' + info.get('you', 'Sign in and use it. Restart when you are done, to get your normal kernel back.')
         else:
-            reaches = f'Its test, before anyone signs in (at most {limit} s). Then it restarts by itself.'
-            you = info.get('you', 'Nothing. Do not sign in or restart.')
+            stage = f'Linux starts and the test runs (at most {limit} s), then it restarts by itself. No desktop.'
+            login = 'No. ' + info.get('you', 'Leave the Mac alone.')
         missing = f'Not described. Add it to trials/{trial}/about.'
-        show(f'{i}/{len(order)}', trial, (('Reaches', reaches), ('Screen', info.get('screen', missing)),
-                                         ('You', you), ('Learn', info.get('learn', missing))))
+        show(f'{i}/{len(order)}', f'{info.get("name", "(no name)")}  [{trial}]', (
+            ('Stage', stage), ('Login', login), ('Shows', info.get('screen', missing)), ('Learning', info.get('learn', missing))))
     if not stays:
-        show('end', 'your normal kernel', (('Reaches', 'The login screen, and stays there.'),
-                                           ('You', 'Sign in. The batch is over; factory/report has the results.')))
+        show('end', 'Your normal kernel', (
+            ('Stage', 'Boots to the login screen and stays there.'),
+            ('Login', 'YES. The batch is over; factory/report has the results.'), ('Shows', 'The normal login screen.')))
     print()
 
 

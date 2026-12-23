@@ -75,11 +75,12 @@ factory/queue --cleanup wfmn02 wfnap2            # one approval: install, arm th
 factory/report                                   # every trial: passed, failed, never ran or unknown
 ```
 
-After arming, `factory/queue` lists every boot in order: how far it gets, what appears on screen, whether you have to do
-anything, and what it should teach. `factory/plan` shows the list again. The descriptions come from a small file per trial,
+After arming, `factory/queue` lists every boot in order: its name, the stage it reaches, whether someone has to log in, what
+it shows on screen, and what we learn from it. `factory/plan` shows the list again. The descriptions come from a small file per trial,
 `trials/<trial>/about`:
 
 ```
+name=Screen updates, with the fix
 learn=Whether the screen still works after a suspend
 screen=A moving test pattern, then black for about 10 seconds
 you=Only if someone has to do something, such as sign in
